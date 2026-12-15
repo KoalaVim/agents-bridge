@@ -59,9 +59,19 @@ fn run_candidate(cmd: &str, file: &Path) -> Option<i32> {
         .ok()?;
     match status.code() {
         Some(127) => None,
+        // Killed by a signal: either the shell itself (no code), or a shell
+        // that forked for `-c` (dash) and reports the editor's death as
+        // 128+signal. Both become 128, whichever /bin/sh this is.
+        Some(c) if is_signal_exit(c) => Some(128),
         Some(c) => Some(c),
         None => Some(128),
     }
+}
+
+/// A POSIX shell's exit code for a child killed by signal `n` is `128 + n`.
+#[cfg(unix)]
+fn is_signal_exit(code: i32) -> bool {
+    (129..=128 + 64).contains(&code)
 }
 
 /// The `cmd /s /c` command string for `cmd` on `file`: `<cmd> "<file>"`. Passed

@@ -159,6 +159,15 @@ mod tests {
     fn home() -> Option<PathBuf> {
         Some(PathBuf::from("/home/u"))
     }
+    /// `s` as an absolute path on the host running the test: `/x` is not
+    /// absolute on Windows (no drive), so prefix one there.
+    fn abs(s: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{s}")
+        } else {
+            s.to_owned()
+        }
+    }
 
     #[test]
     fn env_override_wins() {
@@ -186,8 +195,9 @@ mod tests {
 
     #[test]
     fn linux_xdg_state_home() {
-        let p = resolve_for(Os::Linux, env(&[("XDG_STATE_HOME", "/xdg")]), home()).unwrap();
-        assert_eq!(p, PathBuf::from("/xdg/agents-bridge"));
+        let xdg = abs("/xdg");
+        let p = resolve_for(Os::Linux, env(&[("XDG_STATE_HOME", &xdg)]), home()).unwrap();
+        assert_eq!(p, PathBuf::from(&xdg).join("agents-bridge"));
         let lin = PathBuf::from("/home/u/.local/state/agents-bridge");
         assert_eq!(
             resolve_for(Os::Linux, env(&[("XDG_STATE_HOME", "")]), home()).unwrap(),
@@ -202,9 +212,10 @@ mod tests {
     #[test]
     fn windows_localappdata() {
         let w = |pairs: &[(&str, &str)]| resolve_for(Os::Windows, env(pairs), home()).unwrap();
+        let la = abs("/la");
         assert_eq!(
-            w(&[("LOCALAPPDATA", "/la")]),
-            PathBuf::from("/la").join("agents-bridge")
+            w(&[("LOCALAPPDATA", &la)]),
+            PathBuf::from(&la).join("agents-bridge")
         );
         let fallback = PathBuf::from("/home/u")
             .join("AppData")

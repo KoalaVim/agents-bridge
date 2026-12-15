@@ -59,7 +59,7 @@ The fallback candidates SHALL be, in order: `$AGENTS_BRIDGE_FALLBACK_EDITOR`, `$
 - **THEN** that candidate is skipped and `vi` runs
 
 ### Requirement: Running a candidate
-On unix a candidate SHALL run as `sh -c '<cmd> "$@"' sh <file>`, inheriting stdio and the environment, and the editor command SHALL wait for it. Its exit code SHALL be the editor's, or 128 if the editor was killed by a signal.
+On unix a candidate SHALL run as `sh -c '<cmd> "$@"' sh <file>`, inheriting stdio and the environment, and the editor command SHALL wait for it. Its exit code SHALL be the editor's, or 128 if the editor was killed by a signal, including when the shell reports that as `128 + n`.
 
 #### Scenario: Candidate with arguments
 - **WHEN** `AGENTS_BRIDGE_FALLBACK_EDITOR="code -w"`

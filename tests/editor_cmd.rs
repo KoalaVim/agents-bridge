@@ -653,6 +653,17 @@ fn killed_by_signal_gives_128() {
     assert_eq!(out.status.code(), Some(128));
 }
 
+/// dash (Linux `/bin/sh`) forks for `sh -c` and reports an editor killed by
+/// SIGKILL as exit 137; that must read as a signal death too.
+#[test]
+fn shell_reported_signal_exit_gives_128() {
+    let w = World::new();
+    w.stub_body("vi", "exit 137");
+    let f = w.file("f", "x");
+    let (out, _) = w.run(&["editor", f.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(128));
+}
+
 // ---- 3.4 discovery names the entry point; install script ----
 
 fn spawn_serve_from(w: &World, exe: &Path) -> KillOnDrop {
