@@ -213,14 +213,23 @@ async fn two_deliveries_in_a_row() {
 #[tokio::test]
 async fn slow_driver_does_not_use_up_the_round_trip() {
     let (s, d, _u) = setup(&[]).await;
-    d.cfg.lock().unwrap().delay = Duration::from_millis(900);
+    let delay = Duration::from_millis(1200);
+    d.cfg.lock().unwrap().delay = delay;
+    let f = prompt_file(&s, "box", "");
     let mut c = s.client("ui", "c").await;
     let id = c
         .send_req("agent.fill", json!({"agent": AGENT, "text": "x"}))
         .await;
-    // Press answered at ~900 ms (> round trip 500 ms); call right after.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let f = prompt_file(&s, "box", "");
+    // The press is answered `delay` after it arrives: well past the 500 ms
+    // round trip, had the timer started with the press. Call 100 ms after
+    // the answer, timed from the press itself so a slow runner's setup
+    // (Windows CI) doesn't eat the remaining ~400 ms of the round trip.
+    let end = Instant::now() + Duration::from_secs(10);
+    while d.presses("editor").is_empty() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let pressed = d.presses("editor")[0];
+    tokio::time::sleep_until((pressed + delay + Duration::from_millis(100)).into()).await;
     let (ec, r) = editor_call(&s, AGENT, &f).await;
     assert_eq!(result(&r), &json!({"write": "x"}));
     drop(ec);
