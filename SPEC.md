@@ -104,7 +104,7 @@ Permissions:
 |---|---|
 | `bridge.lock` | Single-instance lock, an exclusive OS file lock held for the server's life. |
 | `bridge.json` | Discovery (4.3). |
-| `drafts.json` | Persisted drafts (6.7). |
+| `drafts.json` | Persisted drafts (6.6). |
 | `bridge.log` | Optional log. |
 
 ### 4.3 Discovery file `bridge.json`
@@ -159,7 +159,7 @@ close event:
 
 ### 4.6 Restart safety
 
-- Drafts and history survive a restart (6.7).
+- Drafts and history survive a restart (6.6).
 - Sessions, plugin registrations, driver registrations, claims, subscriptions
   and pending round trips do not survive.
 - Clients MUST, on reconnect: re-read `bridge.json` (the port and token
@@ -280,14 +280,19 @@ Let A be the session record and B the host-key record.
   - the kept text is B's when B's text is non-empty, else A's;
   - `rev = max(A.rev, B.rev) + 1`;
   - history is both histories, plus the other text with reason `replaced` when
-    it is non-empty and differs from the kept text. It is sorted newest first,
-    capped at 20, and renumbered from 1.
+    it is non-empty and differs from the kept text. It is sorted newest first
+    and capped at 20.
+  - history ids are **not** renumbered: entries keep their ids. When two
+    entries share an id, the later-sorted one gets a fresh id, counting up
+    from `max(A.hseq, B.hseq) + 1`. The merged record's `hseq` (the last id
+    issued) is the largest id issued, so ids only increase (6.4).
 - `draft.changed` is emitted for the host key.
 
-### 6.7 Persistence
+### 6.6 Persistence
 
 - The file is `drafts.json`:
   `{"v":1,"agents":{<key>:{"text","rev","touched","hseq","history"}}}`.
+  `hseq` is the last history id the agent issued.
 - Every change is written atomically: temp file then rename, 0600 on unix.
 - Writes MAY be coalesced, but the file MUST be written within 1 s of a
   change, and again on shutdown.
@@ -328,9 +333,12 @@ Let A be the session record and B the host-key record.
 | `POST /v1/rpc?client=<id>` | The body is one message. A `req` is answered with its `res` as the body (status 200). A `res` is answered with `{"ok":true}`. Bad JSON returns 400, a body over 4 MiB returns 413. |
 
 - A client id MUST match `^[A-Za-z0-9_.:-]{1,128}$`; otherwise 400.
-- One client id is one session. It ends **10 s** after its last stream closed
-  or its last post, whichever is later.
-- The first message of a session MUST be `hello` (8.2).
+- One client id is one session. A stream MAY be opened before `hello`: it
+  creates the session, but nothing is sent on it until `hello` succeeds.
+- The first message posted in a session MUST be `hello` (8.2).
+- The session ends **10 s** after the later of: its last stream closed, its
+  last POST was answered. A POST still awaiting its reply keeps the session
+  alive.
 - Any other path returns 404.
 
 ### 7.4 Access control (MUST)
@@ -461,7 +469,8 @@ Roles do not restrict which ops a client may send; they only affect routing.
   used.
 - **`plugin.register`:** at least one of `agent` or `session` is required.
   `ops` lists the subset of `read`, `fill`, `submit`, `steer` the plugin can
-  do; unknown ops are dropped.
+  do; unknown ops are dropped. An agent has at most one plugin: a newer
+  registration for the same agent replaces the older one (8.8).
 - **`driver.register`:** `agents` is a list of keys (aliases allowed). It
   replaces this session's driven set.
 
@@ -512,6 +521,10 @@ Roles do not restrict which ops a client may send; they only affect routing.
 - An error reply keeps its code, or becomes `unavailable` if it has none.
 - A plugin MUST answer `submit` as soon as the text is accepted, not when the
   agent's turn ends.
+- **Newest plugin wins.** When a session registers as plugin for an agent that
+  already has one, the new registration replaces the old. Requests pending on
+  the replaced plugin fail with `unavailable`, and subscribers get
+  `draft.changed` with the new `ops`.
 
 When a session closes:
 
@@ -564,8 +577,9 @@ The draft is not modified.
 - **Plugin path:** `submit` or `steer`. `applied:false` fails with
   `not_applied`.
 - **Editor path (submit only):**
-  1. deliver as in fill;
-  2. wait **150 ms**, so the agent re-reads the file;
+  1. deliver as in fill. The delivery counts as done only once the editor
+     command has written the file and closed its connection (10.4);
+  2. then wait **150 ms**, so the agent re-reads the file;
   3. press `enter` through the driver. A driver failure keeps its code.
 - On success the draft becomes `""` with a bumped revision.
 - On any failure the draft is unchanged.
@@ -579,9 +593,10 @@ Per canonical agent:
 - **At most one pending round trip.** Later ones wait in a FIFO queue.
 - A round trip becomes pending when it enters an empty lane, or when the one
   before it ends. At that moment:
-  - its timeout starts: **2 s**;
   - if the job asks for a press, the bridge has a driver press `editor`. A
-    failed press is ignored; the round trip expires.
+    failed press is ignored; the round trip expires;
+  - its timeout of **2 s** starts when the press attempt returns (at once if
+    there is no press), so a slow driver does not eat into the agent's time.
 - On timeout:
   - a deliver job's text goes to history as `expired`, and
     `expired {text}` is emitted;
@@ -607,8 +622,10 @@ First, mark the agent "editor seen". If this is the first time, emit
       it too.
    2. Read the file. If it is readable, non-blank and different from the
       delivered text, add its content to history as `fill`.
-   3. Emit `delivered`. The job succeeds and the next one starts.
-   4. Answer `write`.
+   3. Answer `write`.
+   4. When the editor command's connection closes (it has written the file),
+      emit `delivered`; the job succeeds and the next one starts. If the
+      connection is not closed within 2 s, the delivery is confirmed anyway.
 2. **A read job is pending.** Take it and read the file.
    - Read fails: the job fails with `unavailable`, and the answer is
      `fallback`.
@@ -616,6 +633,8 @@ First, mark the agent "editor seen". If this is the first time, emit
      one starts, and the answer is `read`.
 3. **Nothing is pending** (the person pressed the editor key themselves).
    - No claimant and no `editor`-role subscriber: answer `fallback`.
+   - The agent has no fill path (`ops.fill` is `null`): answer `fallback`,
+     because the client could never hand the text back.
    - Otherwise read the file:
      - read fails: answer `fallback`;
      - otherwise the text becomes the draft, `editor.open {text, rev}` is
@@ -634,7 +653,8 @@ First, mark the agent "editor seen". If this is the first time, emit
      hello reply.
    - Wait up to **10 s** for the `editor.call` reply.
 5. Act on the answer:
-   - `write`: write the file, exit 0;
+   - `write`: write the file, then close the connection, then exit 0. The
+     bridge treats the close as confirmation that the file is written;
    - `read` or `opened`: exit 0;
    - anything else (connect failure, timeout, a failed `hello`, an error
      reply, or `fallback`): go to step 6.
@@ -733,8 +753,9 @@ Finding the CLIs:
 
 | Constant | Value |
 |---|---|
-| Round trip timeout | 2 s |
-| Deliver-to-Enter delay | 150 ms |
+| Round trip timeout (from the press returning) | 2 s |
+| Deliver-to-Enter delay (from the editor command closing) | 150 ms |
+| Delivery confirmation guard | 2 s |
 | Daemon-to-client reply timeout | 10 s |
 | Editor command: connect / answer | 500 ms / 10 s |
 | Client start wait (4.4) | 3 s |
