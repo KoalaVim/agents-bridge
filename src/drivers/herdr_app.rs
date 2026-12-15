@@ -217,6 +217,13 @@ pub async fn press_with(
 mod tests {
     use super::*;
 
+    /// Serializes the tests that write a stub and then run it. On Linux, a
+    /// process another test thread forks while a stub is still open for
+    /// writing inherits that fd until its exec, so exec'ing the stub can fail
+    /// with ETXTBSY. Then the driver falls back to `hc` and the test sees one
+    /// call where it expected two.
+    static STUBS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Stub CLI that logs `$0 $@ HC_TERMINAL_SOCKET=...` then runs `tail`
     /// (`exit N`). On Windows it is `<name>.cmd`; the returned path is the file.
     #[cfg(unix)]
@@ -257,6 +264,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn herdr_app_ok_has_exact_argv() {
+        let _g = STUBS.lock().await;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let h = stub(d.path(), "herdr-app", &log, "exit 0");
@@ -276,6 +284,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn falls_back_to_hc_when_missing_or_failing() {
+        let _g = STUBS.lock().await;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let c = stub(d.path(), "hc", &log, "exit 0");
@@ -313,6 +322,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn herdr_app_ok_has_expected_argv() {
+        let _g = STUBS.lock().await;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let h = stub(d.path(), "herdr-app", &log, "exit 0");
@@ -330,6 +340,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn falls_back_to_hc_when_missing_or_failing() {
+        let _g = STUBS.lock().await;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let c = stub(d.path(), "hc", &log, "exit 0");
@@ -355,6 +366,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn hanging_herdr_app_is_killed_and_hc_tried() {
+        let _g = STUBS.lock().await;
         use std::time::Instant;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
@@ -402,6 +414,7 @@ mod tests {
 
     #[tokio::test]
     async fn both_failing_is_unavailable() {
+        let _g = STUBS.lock().await;
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let h = stub(d.path(), "herdr-app", &log, "exit 1");
