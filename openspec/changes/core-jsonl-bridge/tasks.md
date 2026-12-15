@@ -15,7 +15,7 @@
 ## 2. Scaffolding
 
 - [x] 2.1 Create the Cargo package (lib + bin `agents-bridge`) with the module skeleton from design.md and the chosen dependencies; verify `cargo build` and `cargo clippy -- -D warnings` pass
-- [ ] 2.2 Add a CI workflow that runs `cargo test` on macOS and Linux; verify it runs green on a push
+- [x] 2.2 Add a CI workflow that runs `cargo test` on macOS and Linux; verify it runs green on a push
 
 ## 3. Domain logic (pure)
 
@@ -49,7 +49,7 @@
 
 ## 7. Integration
 
-- [ ] 7.1 Add an end-to-end test with a fake plugin and a `ui` client (aliasing, events carrying the canonical key, submit clearing the draft, a restart keeping drafts); verify it passes on macOS and Linux CI
+- [x] 7.1 Add an end-to-end test with a fake plugin and a `ui` client (aliasing, events carrying the canonical key, submit clearing the draft, a restart keeping drafts); verify it passes on macOS and Linux CI
 
 ## Workflow follow-up
 

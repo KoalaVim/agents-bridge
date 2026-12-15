@@ -15,7 +15,7 @@
 ## 3. Documentation and integration
 
 - [x] 3.1 Document the HTTP client flow (stream first, then hello over POST, reconnect loop) in `README.md`; verify the documented `curl` commands work against a local server
-- [ ] 3.2 Add a side-by-side integration test of a JSON-lines and an HTTP subscriber receiving identical events; verify it passes on macOS and Linux CI
+- [x] 3.2 Add a side-by-side integration test of a JSON-lines and an HTTP subscriber receiving identical events; verify it passes on macOS and Linux CI
 
 ## Workflow follow-up
 

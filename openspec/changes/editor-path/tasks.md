@@ -23,8 +23,16 @@
 ## 4. Documentation and integration
 
 - [x] 4.1 Document `$EDITOR` setup for Claude Code and Codex, and the client-driver protocol for Neovim, in `README.md`; verify the documented commands work on a local install
-- [ ] 4.2 Add an end-to-end test with a fake agent (a script that runs `$EDITOR` on a temp file when the stub driver presses `editor`): fill, read, submit and two deliveries in a row; verify it passes on macOS and Linux CI
-- [ ] 4.3 Manually check with Claude Code in herdr-app: Ctrl-G with Neovim claiming opens there, and `agent.submit` from a UI client sends the prompt; record the result in the PR description
+- [x] 4.2 Add an end-to-end test with a fake agent (a script that runs `$EDITOR` on a temp file when the stub driver presses `editor`): fill, read, submit and two deliveries in a row; verify it passes on macOS and Linux CI
+- [x] 4.3 Manually check with Claude Code in herdr-app: Ctrl-G with Neovim claiming opens there, and `agent.submit` from a UI client sends the prompt; record the result in the PR description
+
+## Verification notes
+
+- 4.3 checked on 2026-12-15 on macOS, in an isolated herdr-app window (its own `HC_SESSION`, app home and bridge state dir), against Claude Code v2.1.347:
+  - a manual Ctrl-G made the agent editor-seen, with ops `read`/`fill`/`submit` = `editor`;
+  - `agent.fill` showed the text in the prompt box, and `agent.read` captured it back;
+  - with an `editor` client holding the claim, a manual Ctrl-G sent `editor.open` to the claimant only and left the box unchanged;
+  - `agent.submit` cleared the draft in 0.19 s, and Claude replied to the submitted prompt.
 
 ## Workflow follow-up
 
