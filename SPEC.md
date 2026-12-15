@@ -690,7 +690,10 @@ Exit codes:
 - Exit with the editor's exit code. If it was killed by a signal, exit 128; on unix this includes a shell exit code of `128 + n` (129–192), which is how shells such as dash report a child killed by signal `n`.
 - A candidate that wasn't found moves on to the next one. "Not found" is:
   - unix: exit 127, or a failed spawn;
-  - Windows: exit 9009, or a failed spawn.
+  - Windows: a command word `cmd` cannot resolve (not a built-in, an
+    existing path, or a file in the current dir or on `PATH` with a `PATHEXT`
+    extension), exit 9009, or a failed spawn. `cmd /d /s /c` exits 1, not
+    9009, for an unknown command, so the exit code alone is not enough.
 - If nothing runs, print
   `agents-bridge: no editor to fall back to; set AGENTS_BRIDGE_FALLBACK_EDITOR`
   to stderr and exit 1.

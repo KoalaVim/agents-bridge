@@ -82,9 +82,66 @@ fn cmd_line(cmd: &str, file: &Path) -> String {
     format!("\"{cmd} \"{}\"\"", file.display())
 }
 
+/// cmd.exe built-ins, which are runnable without any file on PATH.
+#[cfg(windows)]
+const CMD_BUILTINS: &[&str] = &[
+    "assoc", "break", "call", "cd", "chdir", "cls", "color", "copy", "date", "del", "dir", "echo",
+    "endlocal", "erase", "exit", "for", "ftype", "goto", "if", "md", "mkdir", "mklink", "move",
+    "path", "pause", "popd", "prompt", "pushd", "rd", "rem", "ren", "rename", "rmdir", "set",
+    "setlocal", "shift", "start", "time", "title", "type", "ver", "verify", "vol",
+];
+
+/// The command word of `cmd`: a leading `"quoted path"` or the first word.
+#[cfg(windows)]
+fn first_word(cmd: &str) -> &str {
+    let t = cmd.trim_start();
+    match t.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(""),
+        None => t.split_whitespace().next().unwrap_or(""),
+    }
+}
+
+/// Whether cmd.exe would find `cmd`'s command word: a built-in, an explicit
+/// path, or a file in the current dir or on PATH (with PATHEXT extensions).
+/// Needed because `cmd /d /s /c "..."` exits 1, not 9009, for an unknown
+/// command, so its exit code can't tell "not found" from a failing editor.
+#[cfg(windows)]
+fn resolvable(cmd: &str) -> bool {
+    use crate::drivers::herdr_app::{lookup_in, path_exts};
+    let word = first_word(cmd);
+    if word.is_empty() {
+        return false;
+    }
+    let lower = word.to_ascii_lowercase();
+    if CMD_BUILTINS.contains(&lower.as_str()) {
+        return true;
+    }
+    let mut exts = path_exts(std::env::var_os("PATHEXT").as_deref());
+    if Path::new(word).extension().is_some() {
+        exts.insert(0, String::new());
+    }
+    let with_ext = |base: &Path| {
+        exts.iter().any(|e| {
+            let mut s = base.as_os_str().to_owned();
+            s.push(e);
+            Path::new(&s).is_file()
+        })
+    };
+    if word.contains(['\\', '/', ':']) {
+        return with_ext(Path::new(word));
+    }
+    if std::env::current_dir().is_ok_and(|d| with_ext(&d.join(word))) {
+        return true;
+    }
+    lookup_in(word, std::env::var_os("PATH").as_deref(), &exts, &[]).is_some()
+}
+
 #[cfg(windows)]
 fn run_candidate(cmd: &str, file: &Path) -> Option<i32> {
     use std::os::windows::process::CommandExt;
+    if !resolvable(cmd) {
+        return None;
+    }
     let comspec = std::env::var_os("ComSpec")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "cmd.exe".into());
@@ -126,5 +183,27 @@ mod tests {
         assert!(skip("/usr/local/bin/agents-bridge-gedit"));
         assert!(skip("agents-bridge editor"));
         assert!(!skip("code -w"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_word_handles_quotes() {
+        use super::first_word;
+        assert_eq!(first_word("code -w"), "code");
+        assert_eq!(
+            first_word(r#""C:\Program Files\ed.exe" -w"#),
+            r"C:\Program Files\ed.exe"
+        );
+        assert_eq!(first_word("   "), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolvable_builtins_and_missing() {
+        use super::resolvable;
+        assert!(resolvable("start /wait notepad"));
+        assert!(resolvable("REM nothing"));
+        assert!(!resolvable("surely-no-such-editor-xyz"));
+        assert!(!resolvable(r"C:\no\such\dir\ed.exe"));
     }
 }

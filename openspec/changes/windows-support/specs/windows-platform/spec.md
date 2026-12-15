@@ -42,7 +42,7 @@ On Windows the editor mode SHALL be selected when the executable's file name, mi
 - **THEN** it behaves as `agents-bridge editor C:\t\p.md`
 
 ### Requirement: Windows fallback editor
-On Windows the OS default fallback SHALL be `notepad`. Candidates SHALL run as `cmd /d /s /c "<cmd> "<file>""`, inheriting stdio and the environment, and the editor command SHALL wait for them. Exit 9009 or a failed spawn SHALL mean "not found".
+On Windows the OS default fallback SHALL be `notepad`. Candidates SHALL run as `cmd /d /s /c "<cmd> "<file>""`, inheriting stdio and the environment, and the editor command SHALL wait for them. A command word that `cmd` cannot resolve (built-in, existing path, or the current dir or `PATH` with `PATHEXT`), exit 9009, or a failed spawn SHALL mean "not found".
 
 #### Scenario: Default to notepad
 - **WHEN** no fallback, `VISUAL` or `EDITOR` variable is set on Windows
@@ -50,7 +50,7 @@ On Windows the OS default fallback SHALL be `notepad`. Candidates SHALL run as `
 
 #### Scenario: Not found
 - **WHEN** `AGENTS_BRIDGE_FALLBACK_EDITOR=nosuch` on Windows
-- **THEN** `cmd` exits 9009, and the next candidate is tried
+- **THEN** `nosuch` is treated as not found, and the next candidate is tried
 
 #### Scenario: Path with spaces
 - **WHEN** the prompt file is `C:\Users\A B\p.md` and the candidate is `code -w`
