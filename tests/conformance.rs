@@ -493,11 +493,9 @@ fn c12_editor_command_never_runs_itself_through_visual_or_editor() {
     let w = World::new();
     w.stub("realed", 0);
     w.stub(DEFAULT_EDITOR, 0);
-    let me = w.copy_bin(&format!(
-        "agents-bridge-gedit{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    let me = me.to_str().unwrap();
+    let me = w.copy_bin(&format!("agents-bridge{}", std::env::consts::EXE_SUFFIX));
+    let me = format!("{} editor", me.display());
+    let me = me.as_str();
     let f = w.file("f");
     // VISUAL points at us: skipped. EDITOR is the first real candidate, so
     // the OS default must not run.
@@ -508,11 +506,9 @@ fn c12_editor_command_never_runs_itself_through_visual_or_editor() {
     // Both point at us: skipped, and the default runs (no recursion).
     let w = World::new();
     w.stub(DEFAULT_EDITOR, 0);
-    let me = w.copy_bin(&format!(
-        "agents-bridge-gedit{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    let me = me.to_str().unwrap();
+    let me = w.copy_bin(&format!("agents-bridge{}", std::env::consts::EXE_SUFFIX));
+    let me = format!("{} editor", me.display());
+    let me = me.as_str();
     let f = w.file("f");
     let (out, _) = w.run_editor(&f, &[("VISUAL", me), ("EDITOR", me)]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -564,31 +560,41 @@ fn c13_editor_command_honours_cmd() {
     assert_eq!(out.status.code(), Some(7), "{out:?}");
 }
 
-/// "Selecting the editor mode by file name works for `agents-bridge-gedit`
-/// and `agents-bridge-gedit.exe`."
-#[test]
-fn c14_gedit_file_name_selects_editor_mode() {
-    let mut names = vec![format!(
-        "agents-bridge-gedit{}",
-        std::env::consts::EXE_SUFFIX
-    )];
-    if cfg!(unix) {
-        // The `.exe` spelling is only a file name on unix; it must work too.
-        names.push("agents-bridge-gedit.exe".to_owned());
-    }
-    for name in names {
-        let w = World::new();
-        w.stub(DEFAULT_EDITOR, 0);
-        let f = w.file("f");
-        let exe = w.copy_bin(&name);
-        // No agent key: the editor command falls back to the stub.
-        let out = output_of(&mut w.cmd(&exe, &[f.to_str().unwrap()], &[]));
-        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
-        let rec = w
-            .rec(DEFAULT_EDITOR)
-            .unwrap_or_else(|| panic!("{name}: editor mode not selected"));
-        assert_eq!(rec[0], f.to_string_lossy(), "{name}");
-    }
+/// "`bridge.json`'s `editor` value, run the way an agent runs `$EDITOR`
+/// (through `sh` on unix, `cmd` on Windows, the file appended), runs the
+/// editor command."
+#[tokio::test]
+async fn c14_bridge_json_editor_value_runs_the_editor_command() {
+    let s = Server::start();
+    let d: Value = serde_json::from_slice(&std::fs::read(s.dir.join("bridge.json")).unwrap())
+        .expect("bridge.json");
+    let editor = d["editor"].as_str().expect("editor field").to_owned();
+    assert!(editor.ends_with(" editor"), "{editor}");
+    let w = World::new();
+    w.stub(DEFAULT_EDITOR, 0);
+    let f = w.file("f");
+    let fs = f.to_str().unwrap();
+    #[cfg(unix)]
+    let mut c = w.cmd(
+        "/bin/sh",
+        &["-c", &format!("{editor} \"$@\""), "sh", fs],
+        &[],
+    );
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut c = w.cmd(comspec, &["/d", "/s", "/c"], &[]);
+        c.raw_arg(format!("\"{editor} \"{fs}\"\""));
+        c
+    };
+    // No agent key: the editor command falls back to the stub.
+    let out = output_of(&mut c);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let rec = w
+        .rec(DEFAULT_EDITOR)
+        .expect("editor command ran the fallback");
+    assert_eq!(rec[0], f.to_string_lossy());
 }
 
 /// "Drafts survive a restart."

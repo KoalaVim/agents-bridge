@@ -56,20 +56,19 @@ pub fn remove_if_ours(dir: &Path, pid: u32) {
     }
 }
 
-/// Absolute path of the `agents-bridge-gedit` helper next to this executable,
-/// if it exists.
-pub fn editor_path() -> Option<String> {
+/// The `$EDITOR` value for this install: this executable's absolute path,
+/// double-quoted when it contains whitespace, followed by `editor`. Both
+/// `sh` and `cmd` read the quotes the same way.
+pub fn editor_command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
-    let name = if cfg!(windows) {
-        "agents-bridge-gedit.exe"
+    Some(editor_command_for(&exe.to_string_lossy()))
+}
+
+fn editor_command_for(exe: &str) -> String {
+    if exe.chars().any(char::is_whitespace) {
+        format!("\"{exe}\" editor")
     } else {
-        "agents-bridge-gedit"
-    };
-    let p = exe.parent()?.join(name);
-    if p.is_file() {
-        Some(p.to_string_lossy().into_owned())
-    } else {
-        None
+        format!("{exe} editor")
     }
 }
 
@@ -84,13 +83,25 @@ pub fn current(port: u16, token: String) -> Discovery {
             major: PROTOCOL_MAJOR,
             minor: PROTOCOL_MINOR,
         },
-        editor: editor_path(),
+        editor: editor_command(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_command_quotes_paths_with_spaces() {
+        assert_eq!(
+            editor_command_for("/usr/local/bin/agents-bridge"),
+            "/usr/local/bin/agents-bridge editor"
+        );
+        assert_eq!(
+            editor_command_for(r"C:\Program Files\agents-bridge.exe"),
+            r#""C:\Program Files\agents-bridge.exe" editor"#
+        );
+    }
 
     #[test]
     fn token_shape() {

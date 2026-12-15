@@ -2,9 +2,8 @@
 # Verify a release zip made by scripts/package.sh.
 # usage: scripts/verify-package.sh ZIP
 # Unpacks the zip, checks that `agents-bridge status` reports "not running"
-# (exit 1), and that `agents-bridge-gedit <file>` runs as the editor (exit 0
-# with the fallback editor `true`), which proves the gedit name selects editor
-# mode.
+# (exit 1), and that `agents-bridge editor <file>` runs as the editor (exit 0
+# with the fallback editor `true`).
 set -eu
 
 [ $# -eq 1 ] || { echo "usage: $0 ZIP" >&2; exit 2; }
@@ -19,7 +18,7 @@ mkdir "$tmp/unpack" "$tmp/state"
 
 fail() { echo "verify-package: FAIL: $*" >&2; exit 1; }
 
-for f in agents-bridge agents-bridge-gedit; do
+for f in agents-bridge; do
     [ -f "$tmp/unpack/$f" ] || fail "missing $f in zip"
     chmod +x "$tmp/unpack/$f"
 done
@@ -37,7 +36,7 @@ esac
 
 echo "draft" > "$tmp/prompt.md"
 rc=0
-AGENTS_BRIDGE_FALLBACK_EDITOR=true "$tmp/unpack/agents-bridge-gedit" "$tmp/prompt.md" || rc=$?
-[ "$rc" -eq 0 ] || fail "agents-bridge-gedit exit code $rc, expected 0"
+AGENTS_BRIDGE_FALLBACK_EDITOR=true "$tmp/unpack/agents-bridge" editor "$tmp/prompt.md" || rc=$?
+[ "$rc" -eq 0 ] || fail "agents-bridge editor exit code $rc, expected 0"
 
 echo "verify-package: OK ($zip)"

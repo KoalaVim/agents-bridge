@@ -34,12 +34,12 @@ A server attached to a console SHALL run the shutdown sequence on Ctrl-C, Ctrl-B
 - **WHEN** a foreground `serve` runs in a console and the console window is closed
 - **THEN** `bridge.json` is removed
 
-### Requirement: Windows gedit entry point
-On Windows the editor mode SHALL be selected when the executable's file name, minus `.exe`, contains `gedit`. Packaging SHALL ship `agents-bridge-gedit.exe` next to `agents-bridge.exe`.
+### Requirement: Windows editor command
+On Windows the editor command SHALL be `agents-bridge.exe editor`, and packaging SHALL ship `agents-bridge.exe` alone. Run through `cmd`, `bridge.json`'s `editor` value SHALL run the editor command, including when the binary's path contains spaces.
 
-#### Scenario: Exe name
-- **WHEN** `agents-bridge-gedit.exe C:\t\p.md` runs
-- **THEN** it behaves as `agents-bridge editor C:\t\p.md`
+#### Scenario: Path with spaces
+- **WHEN** the server runs from `C:\Program Files\ab\agents-bridge.exe`
+- **THEN** `bridge.json`'s `editor` is `"C:\Program Files\ab\agents-bridge.exe" editor`, and running it through `cmd` with a file appended runs the editor command
 
 ### Requirement: Windows fallback editor
 On Windows the OS default fallback SHALL be `notepad`. Candidates SHALL run as `cmd /d /s /c "<cmd> "<file>""`, inheriting stdio and the environment, and the editor command SHALL wait for them. A command word that `cmd` cannot resolve (built-in, existing path, or the current dir or `PATH` with `PATHEXT`), exit 9009, or a failed spawn SHALL mean "not found".

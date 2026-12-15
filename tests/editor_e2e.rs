@@ -1,6 +1,6 @@
 //! End to end editor path: a fake agent (prompt box file + driver client)
-//! running the REAL editor command (`agents-bridge-gedit`) against a real
-//! server.
+//! running the REAL editor command (`agents-bridge editor`, as `$EDITOR`)
+//! against a real server.
 #![cfg(unix)]
 
 mod common;
@@ -15,9 +15,12 @@ use tokio::task::JoinHandle;
 
 const AGENT: &str = "term:a1";
 
-/// Run the real editor command the way an agent would; true on exit 0.
-fn run_editor(gedit: &Path, state: &Path, empty: &Path, file: &Path) -> bool {
-    Command::new(gedit)
+/// Run the real editor command the way an agent runs `$EDITOR` (through
+/// `sh`, the file appended); true on exit 0.
+fn run_editor(exe: &Path, state: &Path, empty: &Path, file: &Path) -> bool {
+    let editor = format!("{} editor", exe.display());
+    Command::new("/bin/sh")
+        .args(["-c", &format!("{editor} \"$@\""), "sh"])
         .arg(file)
         .env_clear()
         .env("AGENTS_BRIDGE_DIR", state)
@@ -45,7 +48,7 @@ struct World {
     server: Server,
     prompt: PathBuf,
     seen: Arc<Mutex<Seen>>,
-    gedit: PathBuf,
+    exe: PathBuf,
     empty: PathBuf,
     task: JoinHandle<()>,
 }
@@ -55,14 +58,8 @@ impl World {
         let server = Server::start();
         let tmp = server.tmp.path();
         let empty = tmp.join("empty-path");
-        let bindir = tmp.join("bin");
         std::fs::create_dir_all(&empty).unwrap();
-        std::fs::create_dir_all(&bindir).unwrap();
-        let gedit = bindir.join("agents-bridge-gedit");
-        // Copy, never hardlink, the shared test binary: on macOS, exec'ing a binary
-        // while other tests add and remove hardlinks to the same inode gets the
-        // new process SIGKILLed before main runs.
-        std::fs::copy(bin(), &gedit).unwrap();
+        let exe = PathBuf::from(bin());
         let prompt = tmp.join("prompt.md");
         std::fs::write(&prompt, "").unwrap();
 
@@ -73,7 +70,7 @@ impl World {
         let (s, p, g, e, st) = (
             seen.clone(),
             prompt.clone(),
-            gedit.clone(),
+            exe.clone(),
             empty.clone(),
             server.dir.clone(),
         );
@@ -112,14 +109,14 @@ impl World {
             server,
             prompt,
             seen,
-            gedit,
+            exe,
             empty,
             task,
         };
         // Make the agent "editor seen": no pending job -> fallback, file untouched.
         std::fs::write(&w.prompt, "untouched").unwrap();
         let (g, e, st, p) = (
-            w.gedit.clone(),
+            w.exe.clone(),
             w.empty.clone(),
             w.server.dir.clone(),
             w.prompt.clone(),

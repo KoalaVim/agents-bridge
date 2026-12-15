@@ -9,11 +9,7 @@ use std::time::{Duration, Instant};
 const SHORT: Duration = Duration::from_secs(1);
 
 fn main() -> anyhow::Result<()> {
-    let argv: Vec<String> = std::env::args().collect();
-    let args: Vec<String> = argv.iter().skip(1).cloned().collect();
-    if invoked_as_gedit(argv.first()) {
-        std::process::exit(agents_bridge::editor_cmd::run(&args));
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("serve") => {
             let detach = args.iter().skip(1).any(|a| a == "--detach");
@@ -32,19 +28,6 @@ fn main() -> anyhow::Result<()> {
         _ => usage(),
     };
     std::process::exit(code);
-}
-
-/// Name-based mode switch: `agents-bridge-gedit` runs the editor command.
-fn invoked_as_gedit(argv0: Option<&String>) -> bool {
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
-    let arg0 = argv0.and_then(|a| {
-        std::path::Path::new(a)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-    });
-    exe.is_some_and(|n| n.contains("gedit")) || arg0.is_some_and(|n| n.contains("gedit"))
 }
 
 fn usage() -> ! {

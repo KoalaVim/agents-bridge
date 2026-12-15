@@ -1,9 +1,8 @@
 # Verify a release zip made by scripts/package.ps1.
 # usage: scripts/verify-package.ps1 -Zip ZIP
 # Unpacks the zip, checks that `agents-bridge status` reports "not running"
-# (exit 1), and that `agents-bridge-gedit <file>` runs as the editor (exit 0
-# with a no-op fallback editor), which proves the gedit name selects editor
-# mode.
+# (exit 1), and that `agents-bridge editor <file>` runs as the editor (exit 0
+# with a no-op fallback editor).
 param([Parameter(Mandatory = $true)][string]$Zip)
 $ErrorActionPreference = "Stop"
 
@@ -18,7 +17,7 @@ $state = Join-Path $tmp "state"
 New-Item -ItemType Directory -Path $unpack, $state | Out-Null
 try {
     Expand-Archive -LiteralPath $Zip -DestinationPath $unpack
-    foreach ($f in "agents-bridge.exe", "agents-bridge-gedit.exe") {
+    foreach ($f in @("agents-bridge.exe")) {
         if (-not (Test-Path -LiteralPath (Join-Path $unpack $f))) { Fail "missing $f in zip" }
     }
 
@@ -35,8 +34,8 @@ try {
     Set-Content -LiteralPath $prompt -Value "draft"
     # Runs as: cmd /d /s /c "rem "<file>"" which succeeds without doing anything.
     $env:AGENTS_BRIDGE_FALLBACK_EDITOR = "rem"
-    & (Join-Path $unpack "agents-bridge-gedit.exe") $prompt
-    if ($LASTEXITCODE -ne 0) { Fail "agents-bridge-gedit exit code $LASTEXITCODE, expected 0" }
+    & (Join-Path $unpack "agents-bridge.exe") editor $prompt
+    if ($LASTEXITCODE -ne 0) { Fail "agents-bridge editor exit code $LASTEXITCODE, expected 0" }
 
     Write-Output "verify-package: OK ($Zip)"
 } finally {

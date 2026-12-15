@@ -180,7 +180,7 @@ mod tests {
     fn skips_self_and_empty() {
         assert!(skip(""));
         assert!(skip("   "));
-        assert!(skip("/usr/local/bin/agents-bridge-gedit"));
+        assert!(skip("/usr/local/bin/agents-bridge editor"));
         assert!(skip("agents-bridge editor"));
         assert!(!skip("code -w"));
     }

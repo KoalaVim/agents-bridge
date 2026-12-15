@@ -1,5 +1,4 @@
-//! Windows editor path: the `agents-bridge-gedit.exe` name switch, the
-//! `cmd /d /s /c` fallback chain (notepad default, 9009 = not found), the
+//! Windows editor path: the `cmd /d /s /c` fallback chain (notepad default, 9009 = not found), the
 //! built-in `herdr-app.cmd` lookup through PATHEXT, and a real round trip.
 //!
 //! Hermetic: the editor binary runs under `env_clear()` with only the few
@@ -102,14 +101,6 @@ impl World {
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         bounded_output(self.cmd(bin(), args, env))
     }
-
-    /// Copy of the binary as `<dir>\agents-bridge-gedit.exe`.
-    fn gedit_exe(&self, dir: &Path) -> PathBuf {
-        std::fs::create_dir_all(dir).unwrap();
-        let exe = dir.join("agents-bridge-gedit.exe");
-        std::fs::copy(bin(), &exe).unwrap();
-        exe
-    }
 }
 
 /// Run to completion, but never hang the suite: if a real editor (notepad)
@@ -134,24 +125,6 @@ fn bounded_output(mut c: Command) -> Output {
 
 fn code(o: &Output) -> i32 {
     o.status.code().expect("exit code")
-}
-
-#[test]
-fn gedit_exe_name() {
-    let w = World::new();
-    w.stub("rec", 4);
-    let f = w.file("p.md");
-    let fs = f.to_str().unwrap();
-    let gedit = w.gedit_exe(&w.tmp.path().join("bin"));
-    let env = [("AGENTS_BRIDGE_FALLBACK_EDITOR", "rec")];
-    let out = bounded_output(w.cmd(&gedit, &[fs], &env));
-    assert_eq!(code(&out), 4, "{out:?}");
-    assert_eq!(w.rec("rec"), Some(vec![fs.to_owned()]));
-    // Same behaviour as `agents-bridge editor <file>`.
-    std::fs::remove_file(w.rec_path("rec")).unwrap();
-    let out2 = w.run(&["editor", fs], &env);
-    assert_eq!(code(&out2), 4, "{out2:?}");
-    assert_eq!(w.rec("rec"), Some(vec![fs.to_owned()]));
 }
 
 #[test]
@@ -225,7 +198,7 @@ fn self_reference_skipped() {
     let fs = f.to_str().unwrap();
     let out = w.run(
         &["editor", fs],
-        &[("EDITOR", r"C:\x\agents-bridge-gedit.exe")],
+        &[("EDITOR", r"C:\x\agents-bridge.exe editor")],
     );
     assert_eq!(code(&out), 0, "{out:?}");
     assert_eq!(w.rec("notepad"), Some(vec![fs.to_owned()]));
@@ -299,11 +272,12 @@ async fn herdr_app_cmd_on_path() {
 
 const AGENT: &str = "term:a1";
 
-/// Run the real `agents-bridge-gedit.exe` the way an agent would.
-fn run_gedit(w: &World, gedit: &Path, file: &Path) -> bool {
+/// Run the real editor command (`agents-bridge.exe editor <file>`) the way
+/// an agent would.
+fn run_editor(w: &World, exe: &Path, file: &Path) -> bool {
     let c = w.cmd(
-        gedit,
-        &[file.to_str().unwrap()],
+        exe,
+        &["editor", file.to_str().unwrap()],
         &[
             ("AGENTS_BRIDGE_AGENT", AGENT),
             ("AGENTS_BRIDGE_FALLBACK_EDITOR", "ok"),
@@ -319,7 +293,7 @@ async fn editor_round_trip_fill_lands_in_file() {
     let mut w = World::new();
     w.state = server.dir.clone();
     w.stub("ok", 0);
-    let gedit = w.gedit_exe(&server.tmp.path().join("bin"));
+    let exe = PathBuf::from(bin());
     let prompt = server.tmp.path().join("prompt.md");
     std::fs::write(&prompt, "").unwrap();
 
@@ -327,7 +301,7 @@ async fn editor_round_trip_fill_lands_in_file() {
     drv.ok("driver.register", json!({"agents": [AGENT]})).await;
     drv.timeout = Duration::from_secs(60);
     let w = std::sync::Arc::new(w);
-    let (w2, g2, p2) = (w.clone(), gedit.clone(), prompt.clone());
+    let (w2, g2, p2) = (w.clone(), exe.clone(), prompt.clone());
     let task = tokio::spawn(async move {
         while let Some(req) = drv
             .next_where(|m| m["t"] == "req" && m["op"] == "driver.press")
@@ -336,7 +310,7 @@ async fn editor_round_trip_fill_lands_in_file() {
             drv.reply(&req, json!({})).await;
             if req["args"]["key"] == "editor" {
                 let (w3, g3, p3) = (w2.clone(), g2.clone(), p2.clone());
-                let ok = tokio::task::spawn_blocking(move || run_gedit(&w3, &g3, &p3))
+                let ok = tokio::task::spawn_blocking(move || run_editor(&w3, &g3, &p3))
                     .await
                     .unwrap();
                 assert!(ok, "editor command failed");
@@ -346,9 +320,9 @@ async fn editor_round_trip_fill_lands_in_file() {
 
     // Make the agent "editor seen": no pending job -> fallback, file untouched.
     std::fs::write(&prompt, "untouched").unwrap();
-    let (w3, g3, p3) = (w.clone(), gedit.clone(), prompt.clone());
+    let (w3, g3, p3) = (w.clone(), exe.clone(), prompt.clone());
     assert!(
-        tokio::task::spawn_blocking(move || run_gedit(&w3, &g3, &p3))
+        tokio::task::spawn_blocking(move || run_editor(&w3, &g3, &p3))
             .await
             .unwrap()
     );

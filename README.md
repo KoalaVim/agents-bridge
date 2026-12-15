@@ -7,7 +7,7 @@ Drafts survive restarts; the bridge only ever listens on `127.0.0.1` and
 requires a token.
 
 Status: phase 3 (server, drafts, JSON-lines protocol, plugin path, editor
-path with the `agents-bridge-gedit` entry point, client drivers, the
+path with the `agents-bridge editor` command, client drivers, the
 built-in herdr-app driver, and the HTTP transport for clients that can only
 speak HTTP). It runs on macOS, Linux and Windows; releases are zip files
 with both executables.
@@ -32,14 +32,21 @@ agents-bridge stop             # ask the server to exit
 To install the binary together with its `$EDITOR` entry point:
 
 ```sh
+make install                            # builds, installs into ~/.local/bin
+make install PREFIX=/usr/local          # or elsewhere
+```
+
+`make install` runs `scripts/install.sh`, which you can also call directly:
+
+```sh
 scripts/install.sh                      # builds, installs into ~/.local/bin
 scripts/install.sh --prefix /usr/local  # or elsewhere
 scripts/install.sh --bin path/to/agents-bridge   # install a prebuilt binary
 ```
 
-This puts `agents-bridge` and a hardlink `agents-bridge-gedit` side by side.
-When the server runs from there, `bridge.json` names the entry point in its
-`editor` field.
+This puts `agents-bridge` in the prefix's `bin`, and prints the `$EDITOR`
+value to use (`<path>/agents-bridge editor`). The server also writes that
+value in `bridge.json`'s `editor` field, so clients can read it.
 
 To make a release zip (`agents-bridge-<version>-<target>.zip`) from a built
 binary, and to check it:
@@ -54,24 +61,23 @@ scripts\package.ps1 [-Bin PATH] [-Out DIR] [-Target TRIPLE]     # Windows
 scripts\verify-package.ps1 -Zip dist\agents-bridge-<version>-<target>.zip
 ```
 
-The zip holds `agents-bridge` and `agents-bridge-gedit` (`.exe` on Windows).
+The zip holds `agents-bridge` (`agents-bridge.exe` on Windows).
 The verify scripts unpack it, run `status` against an empty state dir and run
 the editor command with no server. The release workflow (tags `v*`) does this
 on all three systems and attaches the zips to the GitHub release.
 
 ## Windows setup
 
-1. Unzip `agents-bridge.exe` and `agents-bridge-gedit.exe` side by side into
-   a folder, e.g. `%LOCALAPPDATA%\Programs\agents-bridge`, and add that
+1. Unzip `agents-bridge.exe` into a folder, e.g. `%LOCALAPPDATA%\Programs\agents-bridge`, and add that
    folder to `PATH`.
-2. Set `EDITOR` to the full path of `agents-bridge-gedit.exe`, so agents
-   open it on Ctrl-G. In PowerShell:
+2. Set `EDITOR` to `"<full path of agents-bridge.exe>" editor`, so agents
+   run the editor command on Ctrl-G. The quotes keep a path with spaces in
+   one piece. In PowerShell:
 
    ```powershell
-   [Environment]::SetEnvironmentVariable("EDITOR", "$env:LOCALAPPDATA\Programs\agents-bridge\agents-bridge-gedit.exe", "User")
+   [Environment]::SetEnvironmentVariable("EDITOR", '"' + "$env:LOCALAPPDATA\Programs\agents-bridge\agents-bridge.exe" + '" editor', "User")
    ```
 
-   In `cmd`: `setx EDITOR "%LOCALAPPDATA%\Programs\agents-bridge\agents-bridge-gedit.exe"`.
    Open a new terminal afterwards.
 3. Set `AGENTS_BRIDGE_FALLBACK_EDITOR` to the editor Ctrl-G should open when
    the bridge does not take over, e.g. `code -w` or `notepad`.
@@ -86,7 +92,7 @@ window. A foreground `serve` shuts down cleanly (drafts saved, `bridge.json`
 removed) on Ctrl-C, Ctrl-Break and when its console window is closed.
 
 Not yet checked: how Claude Code on Windows resolves `$EDITOR`. A manual check
-is pending; if Ctrl-G does not start `agents-bridge-gedit.exe`, please report it.
+is pending; if Ctrl-G does not run `agents-bridge.exe editor`, please report it.
 
 The server is single-instance per state dir. It exits by itself after 10
 minutes with no clients and no requests.
@@ -265,19 +271,18 @@ Invoke-RestMethod -Method Post -Uri $rpc -Headers $h -ContentType application/js
 
 Agents such as Claude Code and Codex have no plugin, but they open the
 prompt in `$EDITOR` when you press **Ctrl-G**. Point that at
-`agents-bridge-gedit` and the bridge can read, fill and submit their prompt
+`agents-bridge editor` and the bridge can read, fill and submit their prompt
 box by pressing Ctrl-G itself and swapping text through the prompt file.
 
 ```sh
 # in the shell that starts the agent (e.g. ~/.zshrc)
-export EDITOR="$HOME/.local/bin/agents-bridge-gedit"
+export EDITOR="$HOME/.local/bin/agents-bridge editor"
 export AGENTS_BRIDGE_FALLBACK_EDITOR="nvim"   # what Ctrl-G opens when the bridge doesn't take it
 claude        # Claude Code: Ctrl-G edits the prompt in $EDITOR (or $VISUAL)
 codex         # Codex: likewise; set VISUAL instead if your setup prefers it
 ```
 
-`agents-bridge-gedit <file>` (same as `agents-bridge editor <file>`) asks the
-running server what to do with the file and otherwise runs a real editor:
+`agents-bridge editor <file>` asks the running server what to do with the file and otherwise runs a real editor:
 
 - **The agent's key** comes from `AGENTS_BRIDGE_AGENT`, else
   `HERDR_PANE_ID` (`herdr:<id>[@$HERDR_SOCKET_PATH]`), else `HC_TERMINAL_ID`
@@ -288,8 +293,10 @@ running server what to do with the file and otherwise runs a real editor:
   `vi` through `/bin/sh` (on Windows: `notepad` through `cmd`, see
   [Windows setup](#windows-setup)), skipping anything that points back at
   `agents-bridge`. It never starts the server.
-- The name contains `gedit` on purpose: Claude Code treats such an editor as
-  a GUI editor and keeps the conversation on screen.
+- It releases the agent at once. When an editor client (Neovim) takes the
+  prompt, the command answers `opened` and exits without waiting for the
+  edit, so the agent is never left frozen while a person edits the prompt
+  elsewhere. The edited text goes back later as a fill.
 
 The bridge only uses the editor path for an agent once the agent has run the
 editor command at least once (press Ctrl-G yourself once), and only when a

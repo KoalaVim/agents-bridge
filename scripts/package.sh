@@ -1,8 +1,7 @@
 #!/bin/sh
 # Package a built agents-bridge binary into a release zip (unix).
 # usage: scripts/package.sh [--bin PATH] [--out DIR] [--target TRIPLE]
-# Produces DIR/agents-bridge-<version>-<target>.zip holding agents-bridge and
-# agents-bridge-gedit.
+# Produces DIR/agents-bridge-<version>-<target>.zip holding agents-bridge.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,12 +36,6 @@ trap 'rm -rf "$stage"' EXIT
 
 cp "$bin" "$stage/agents-bridge"
 chmod +x "$stage/agents-bridge"
-# Hardlink so the gedit name selects editor mode; copy if linking fails.
-# zip stores a hardlinked pair as two separate entries, which is expected:
-# scripts/install.sh re-creates the hardlink when it installs the binaries.
-ln -f "$stage/agents-bridge" "$stage/agents-bridge-gedit" 2>/dev/null ||
-    cp "$stage/agents-bridge" "$stage/agents-bridge-gedit"
-
 rm -f "$out/$name.zip"
-(cd "$stage" && zip -q -X "$out/$name.zip" agents-bridge agents-bridge-gedit)
+(cd "$stage" && zip -q -X "$out/$name.zip" agents-bridge)
 echo "$out/$name.zip"

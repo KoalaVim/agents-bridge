@@ -36,7 +36,7 @@ On unix the bridge SHALL create the state dir with mode `0700` and every file it
 - **THEN** exactly one binds and writes `bridge.json`, and both exit codes are 0
 
 ### Requirement: Discovery file
-After the listener is bound, the server SHALL write `bridge.json` atomically (temp file then rename) with `pid`, `port`, `token`, `version`, `protocol {major, minor}`, and `editor` when the `agents-bridge-gedit` entry point exists next to the binary.
+After the listener is bound, the server SHALL write `bridge.json` atomically (temp file then rename) with `pid`, `port`, `token`, `version`, `protocol {major, minor}`, and `editor`, the `$EDITOR` command for this binary (`<path> editor`).
 
 #### Scenario: Contents after start
 - **WHEN** the server has started

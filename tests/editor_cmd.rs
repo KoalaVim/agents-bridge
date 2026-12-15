@@ -1,4 +1,4 @@
-//! Editor command (`agents-bridge-gedit`): key derivation, wire exchange with a
+//! Editor command (`agents-bridge editor`): key derivation, wire exchange with a
 //! fake server, write-then-close, and the fallback chain.
 //!
 //! Hermetic: the binary always runs under `env_clear()` with a PATH holding
@@ -135,18 +135,6 @@ impl World {
         let out = output_of(&mut self.cmd(bin(), args, env));
         (out, start.elapsed())
     }
-
-    /// Install `agents-bridge-gedit` (a copy of the binary) in `dir`.
-    fn gedit_link(&self, dir: &Path) -> PathBuf {
-        std::fs::create_dir_all(dir).unwrap();
-        let link = dir.join("agents-bridge-gedit");
-        let _g = SPAWN_LOCK.write().unwrap();
-        // Copy, never hardlink, the shared test binary: on macOS, exec'ing a binary
-        // while other tests add and remove hardlinks to the same inode gets the
-        // new process SIGKILLed before main runs.
-        std::fs::copy(bin(), &link).unwrap();
-        link
-    }
 }
 
 enum Scenario {
@@ -266,28 +254,6 @@ fn canon(p: &str) -> PathBuf {
 }
 
 // ---- 3.1 mode selection ----
-
-#[test]
-fn gedit_name_selects_editor_mode() {
-    let w = World::new();
-    w.stub("vi", 0);
-    let f = w.file("p.md", "x");
-    let link = w.gedit_link(&w.tmp.path().join("bin"));
-    let out = output_of(&mut w.cmd(&link, &[f.to_str().unwrap()], &[]));
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(w.rec("vi").unwrap(), vec![f.to_string_lossy().into_owned()]);
-}
-
-#[test]
-fn gedit_extra_args_are_ignored() {
-    let w = World::new();
-    w.stub("vi", 0);
-    let f = w.file("p.md", "x");
-    let link = w.gedit_link(&w.tmp.path().join("bin"));
-    let out = output_of(&mut w.cmd(&link, &["+12", f.to_str().unwrap()], &[]));
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(w.rec("vi").unwrap(), vec![f.to_string_lossy().into_owned()]);
-}
 
 #[test]
 fn editor_subcommand_ignores_extra_args() {
@@ -581,7 +547,7 @@ fn editor_pointing_at_us_is_skipped() {
     let f = w.file("f", "x");
     let (out, _) = w.run(
         &["editor", f.to_str().unwrap()],
-        &[("EDITOR", "/usr/local/bin/agents-bridge-gedit")],
+        &[("EDITOR", "/usr/local/bin/agents-bridge editor")],
     );
     assert_eq!(out.status.code(), Some(0));
     assert!(w.rec("vi").is_some());
@@ -677,9 +643,12 @@ fn spawn_serve_from(w: &World, exe: &Path) -> KillOnDrop {
     KillOnDrop(c.spawn().unwrap())
 }
 
+/// `bridge.json`'s `editor` field is `<server binary> editor`: an `$EDITOR`
+/// value that, run through a shell the way agents do, starts editor mode.
 #[test]
-fn discovery_editor_field_follows_link() {
+fn discovery_editor_field_is_the_editor_command() {
     let w = World::new();
+    w.stub("vi", 0);
     let dir = w.tmp.path().join("inst");
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("agents-bridge");
@@ -687,26 +656,33 @@ fn discovery_editor_field_follows_link() {
         let _g = SPAWN_LOCK.write().unwrap();
         std::fs::copy(bin(), &exe).unwrap();
     }
-
     let s = spawn_serve_from(&w, &exe);
     let d = wait_disc(&w.state, None, Duration::from_secs(5)).expect("bridge.json");
-    assert!(d.raw.get("editor").is_none(), "{}", d.raw);
+    let cmd = d.raw["editor"].as_str().expect("editor field").to_owned();
     drop(s);
-    let _ = std::fs::remove_file(w.state.join("bridge.json"));
+    let bin_part = cmd.strip_suffix(" editor").expect("ends with ` editor`");
+    assert_eq!(canon(bin_part), canon(exe.to_str().unwrap()));
 
-    let link = dir.join("agents-bridge-gedit");
-    std::fs::hard_link(&exe, &link).unwrap();
-    let s = spawn_serve_from(&w, &exe);
-    let d = wait_disc(&w.state, None, Duration::from_secs(5)).expect("bridge.json");
-    let got = d.raw["editor"].as_str().expect("editor field");
-    assert_eq!(canon(got), canon(link.to_str().unwrap()));
-    drop(s);
+    // As an agent runs $EDITOR: through sh, with the file appended. No key
+    // in the environment, so it goes straight to the fallback (`vi` stub).
+    let f = w.file("p.md", "x");
+    let out = output_of(&mut w.cmd(
+        "/bin/sh",
+        &["-c", &format!("{cmd} \"$@\""), "sh", f.to_str().unwrap()],
+        &[],
+    ));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(w.rec("vi").unwrap(), vec![f.to_string_lossy().into_owned()]);
 }
 
 #[test]
-fn install_script_installs_pair_and_discovery_sees_it() {
+fn install_script_installs_binary_and_discovery_sees_it() {
     let w = World::new();
     let prefix = w.tmp.path().join("prefix");
+    // A leftover entry point from an older install is removed.
+    let stale = prefix.join("bin/agents-bridge-gedit");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "old").unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/install.sh");
     let out = Command::new("/bin/sh")
         .arg(&script)
@@ -718,24 +694,20 @@ fn install_script_installs_pair_and_discovery_sees_it() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let gedit = prefix.join("bin/agents-bridge-gedit");
     let main = prefix.join("bin/agents-bridge");
     assert!(
-        stdout.contains(&format!("export EDITOR={}", gedit.display())),
+        stdout.contains(&format!("export EDITOR='{} editor'", main.display())),
         "{stdout}"
     );
-    let (a, b) = (
-        std::fs::metadata(&main).unwrap(),
-        std::fs::metadata(&gedit).unwrap(),
-    );
-    assert!(a.ino() == b.ino() || std::fs::read(&main).unwrap() == std::fs::read(&gedit).unwrap());
-    assert!(a.mode() & 0o111 != 0 && b.mode() & 0o111 != 0);
+    assert!(std::fs::metadata(&main).unwrap().mode() & 0o111 != 0);
+    assert!(!stale.exists(), "stale agents-bridge-gedit left behind");
 
     let s = spawn_serve_from(&w, &main);
     let d = wait_disc(&w.state, None, Duration::from_secs(5)).expect("bridge.json");
+    let cmd = d.raw["editor"].as_str().unwrap();
     assert_eq!(
-        canon(d.raw["editor"].as_str().unwrap()),
-        canon(gedit.to_str().unwrap())
+        canon(cmd.strip_suffix(" editor").unwrap()),
+        canon(main.to_str().unwrap())
     );
     drop(s);
 

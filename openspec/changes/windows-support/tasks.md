@@ -13,16 +13,16 @@
 
 ## 3. Editor command and drivers on Windows
 
-- [x] 3.1 Accept `gedit` in the file name minus `.exe`; verify a test that copies the binary to `agents-bridge-gedit.exe` and runs it
+- [x] 3.1 Run `agents-bridge.exe editor` as the editor command; verify the conformance test that runs `bridge.json`'s `editor` value through `cmd`
 - [x] 3.2 Implement the `cmd /d /s /c` launch via `raw_arg`, the `notepad` default and 9009 as not-found; verify tests with stub `.cmd` editors, including a path with spaces and a missing editor
 - [x] 3.3 Implement `PATH`×`PATHEXT` lookup for `herdr-app`/`hc`; verify a test with a stub `herdr-app.cmd` on a temp `PATH`
 
 ## 4. Packaging, docs and conformance
 
-- [x] 4.1 Produce release zips per OS containing `agents-bridge` and `agents-bridge-gedit` (hardlink on unix, copy on Windows); verify by unpacking each and running `status`
+- [x] 4.1 Produce release zips per OS containing `agents-bridge`; verify by unpacking each and running `status` and `editor`
 - [ ] 4.2 Add Windows setup notes (setting `EDITOR` for Claude Code, `AGENTS_BRIDGE_FALLBACK_EDITOR`) to `README.md`; verify them by following the steps on a Windows machine
 - [x] 4.3 Add a conformance test suite mapping one test to each SPEC.md 13 checklist item; verify it passes on macOS, Linux and Windows CI
-- [ ] 4.4 Manually check on Windows: Claude Code with `EDITOR` pointing at `agents-bridge-gedit.exe`, with and without a running server; record the result in the PR description
+- [ ] 4.4 Manually check on Windows: Claude Code with `EDITOR` set to `"<path>\agents-bridge.exe" editor`, with and without a running server; record the result in the PR description
 
 ## Workflow follow-up
 

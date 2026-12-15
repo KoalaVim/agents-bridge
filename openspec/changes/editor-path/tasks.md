@@ -15,10 +15,10 @@
 
 ## 3. Editor command
 
-- [x] 3.1 Implement mode selection (`editor` subcommand, `gedit` in the file name via `current_exe`/`argv[0]`, last argument as the file); verify tests that run the binary through a hardlink and pass `+12 file`
+- [x] 3.1 Implement mode selection (`editor` subcommand, last argument as the file); verify tests that pass `+12 file`
 - [x] 3.2 Implement caller-key derivation and the sync client (absolute path, `bridge.json`, 500 ms connect, pipelined hello + `editor.call`, 10 s wait, write then fsync then close); verify tests for no-key, no-server (fallback under 600 ms, no server spawned), hung server and write-then-close
 - [x] 3.3 Implement the unix fallback chain (`AGENTS_BRIDGE_FALLBACK_EDITOR`, `VISUAL`, `EDITOR`, `vi`; self-skip; `sh -c` with `"$@"`; 127/spawn = not found; signal = 128; final error message); verify tests that use stub editors for self-skip, arguments, missing editor and nothing-runs
-- [x] 3.4 Add the `editor` field to `bridge.json` when `agents-bridge-gedit` sits next to the binary, and an install script or `cargo xtask install` that creates the hardlink; verify that after install `bridge.json` names the entry point
+- [x] 3.4 Add the `editor` field (`<path> editor`) to `bridge.json`, and an install script; verify that after install `bridge.json` names the command, and that it runs through `sh`
 
 ## 4. Documentation and integration
 

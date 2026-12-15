@@ -10,12 +10,11 @@ SPEC.md's conformance list must hold on macOS, Linux and Windows. Phases 1–3 b
 - Single-instance lock and detached start on Windows (a background process with no console, detached from the parent).
 - Shutdown on console close and Ctrl-C/Ctrl-Break events.
 - Editor command:
-  - mode selection by `agents-bridge-gedit.exe`;
   - fallback editors run through `cmd /d /s /c "<cmd> "<file>""`;
   - `notepad` as the OS default;
   - exit 9009 or a failed spawn treated as "not found".
 - herdr-app driver: CLI lookup through `PATH` and `PATHEXT`. The Windows bundle locations are added once herdr-app packaging defines them.
-- Packaging ships `agents-bridge-gedit.exe` next to `agents-bridge.exe`.
+- Packaging ships `agents-bridge.exe`; `$EDITOR` is `"<path>\agents-bridge.exe" editor`.
 - CI matrix of macOS, Linux and Windows, running the SPEC.md 13 conformance checks.
 
 ## Capabilities

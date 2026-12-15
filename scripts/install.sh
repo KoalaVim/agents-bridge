@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install agents-bridge and its agents-bridge-gedit entry point.
+# Install agents-bridge. Its editor command, for $EDITOR, is `agents-bridge editor`.
 # usage: scripts/install.sh [--prefix DIR] [--bin PATH]
 set -eu
 
@@ -24,20 +24,20 @@ fi
 dest="$prefix/bin"
 mkdir -p "$dest"
 tmp="$dest/.agents-bridge.$$"
-trap 'rm -f "$tmp" "$tmp.gedit"' EXIT
+trap 'rm -f "$tmp"' EXIT
 cp "$bin" "$tmp"
 chmod +x "$tmp"
 mv -f "$tmp" "$dest/agents-bridge"
 
-# Hardlink so the gedit name selects editor mode; copy if linking fails.
-if ln -f "$dest/agents-bridge" "$tmp.gedit" 2>/dev/null; then
-    :
-else
-    cp "$dest/agents-bridge" "$tmp.gedit"
-    chmod +x "$tmp.gedit"
-fi
-mv -f "$tmp.gedit" "$dest/agents-bridge-gedit"
+# Older installs shipped an agents-bridge-gedit entry point. That name no
+# longer selects editor mode, so a leftover one in $EDITOR would just print
+# usage: remove it.
+rm -f "$dest/agents-bridge-gedit"
 
-echo "Installed $dest/agents-bridge and $dest/agents-bridge-gedit"
+case "$dest" in
+    *[[:space:]]*) editor="\"$dest/agents-bridge\" editor" ;;
+    *) editor="$dest/agents-bridge editor" ;;
+esac
+echo "Installed $dest/agents-bridge"
 echo "Add this to your shell profile:"
-echo "  export EDITOR=$dest/agents-bridge-gedit"
+echo "  export EDITOR='$editor'"

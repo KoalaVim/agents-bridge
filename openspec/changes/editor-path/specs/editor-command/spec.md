@@ -7,14 +7,14 @@ Defines the program an agent runs as its `$EDITOR`: how it identifies its agent,
 ## ADDED Requirements
 
 ### Requirement: Editor mode selection
-`agents-bridge editor <args…>` SHALL run the editor command. If the executable's file name contains `gedit`, the program SHALL run the editor command with all its arguments. The last argument SHALL be the file, and the rest SHALL be ignored.
+`agents-bridge editor <args…>` SHALL run the editor command. The last argument SHALL be the file, and the rest SHALL be ignored. No other executable name SHALL select the editor command.
 
-#### Scenario: Name-selected mode
-- **WHEN** the binary is invoked through a hardlink named `agents-bridge-gedit` with argument `/tmp/p.md`
-- **THEN** it behaves as `agents-bridge editor /tmp/p.md`
+#### Scenario: Editor subcommand
+- **WHEN** `agents-bridge editor /tmp/p.md` runs
+- **THEN** it runs the editor command on `/tmp/p.md`
 
 #### Scenario: Extra arguments
-- **WHEN** the editor command is invoked as `agents-bridge-gedit +12 /tmp/p.md`
+- **WHEN** the editor command is invoked as `agents-bridge editor +12 /tmp/p.md`
 - **THEN** it operates on `/tmp/p.md`
 
 ### Requirement: Caller key derivation
@@ -55,7 +55,7 @@ On `write` the editor command SHALL overwrite the file with the text as UTF-8, t
 The fallback candidates SHALL be, in order: `$AGENTS_BRIDGE_FALLBACK_EDITOR`, `$VISUAL`, `$EDITOR`, then `vi`. A candidate SHALL be skipped if it is empty, or if the base name of its first word contains `agents-bridge`.
 
 #### Scenario: EDITOR points back at us
-- **WHEN** `VISUAL` is unset and `EDITOR=/usr/local/bin/agents-bridge-gedit`
+- **WHEN** `VISUAL` is unset and `EDITOR="/usr/local/bin/agents-bridge editor"`
 - **THEN** that candidate is skipped and `vi` runs
 
 ### Requirement: Running a candidate
@@ -72,9 +72,20 @@ A candidate that exits 127 or cannot be spawned SHALL be treated as not found, a
 - **WHEN** `AGENTS_BRIDGE_FALLBACK_EDITOR=nosuch-editor` and `VISUAL=nano`
 - **THEN** `nano` runs
 
-### Requirement: Gedit entry point shipped
-Installation SHALL place `agents-bridge-gedit` next to `agents-bridge`, and `bridge.json`'s `editor` field SHALL hold its absolute path when it exists.
+### Requirement: EDITOR value
+The `$EDITOR` value SHALL be `<path to agents-bridge> editor`, with the path double-quoted when it contains whitespace. `bridge.json`'s `editor` field SHALL hold it for the running server's binary, and the installer SHALL print it. Run the way agents run `$EDITOR` (through a shell, with the file appended), it SHALL run the editor command.
 
-#### Scenario: Discovery names the entry point
-- **WHEN** `agents-bridge-gedit` exists next to the server binary and the server starts
-- **THEN** `bridge.json` has `editor` set to its absolute path
+#### Scenario: Discovery names the command
+- **WHEN** the server starts from `/opt/ab/agents-bridge`
+- **THEN** `bridge.json` has `editor` set to `/opt/ab/agents-bridge editor`
+
+#### Scenario: Run as $EDITOR
+- **WHEN** an agent runs `sh -c '<editor> "$@"' sh /tmp/p.md`, with `<editor>` taken from `bridge.json`
+- **THEN** the editor command runs on `/tmp/p.md`
+
+### Requirement: Agent released at once
+The editor command SHALL never wait for a person's edit. When the answer is `opened`, it SHALL exit 0 at once, leaving the file unchanged, so the agent gets its screen back while the prompt is edited in an editor client.
+
+#### Scenario: Editor client holds the claim
+- **WHEN** a person presses Ctrl-G and an editor client holds the agent's claim
+- **THEN** the editor command exits 0 without waiting, and the edited text reaches the agent later as a fill

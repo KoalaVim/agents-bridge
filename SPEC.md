@@ -29,7 +29,7 @@ The key words MUST, SHOULD and MAY are used as in RFC 2119.
                 ▲                          │
    editor.call  │                          │ key presses
                 │                          ▼
-   agents-bridge-gedit <file>         herdr-app / client drivers
+   agents-bridge editor <file>        herdr-app / client drivers
    (the agent's $EDITOR)                   │
                 ▲                          ▼
                 └──────────────────── coding agent (Ctrl-G)
@@ -52,15 +52,10 @@ One executable with these modes:
 | Invocation | Mode |
 |---|---|
 | `agents-bridge serve [--detach]` | Run the bridge server (section 4). |
-| `agents-bridge editor <file>` | Editor command (section 10). |
-| `agents-bridge-gedit <file>` | Same as `editor`; this is what goes in `$EDITOR` (10.6). |
+| `agents-bridge editor <file>` | Editor command (section 10). `agents-bridge editor` is what goes in `$EDITOR` (10.6). |
 | `agents-bridge status` | Print the discovery info and whether the server answers. Exits 0 if it does, 1 if not. |
 | `agents-bridge stop` | Ask the running server to exit (`shutdown` op). |
 
-- **Selecting the editor mode by name.** If the executable's file name, minus
-  any `.exe`, contains `gedit`, the program MUST behave as
-  `agents-bridge editor` with its arguments. This lets one binary ship as
-  `agents-bridge-gedit` too, via a hardlink, a copy, or a symlink on unix.
 - **Extra arguments.** Agents may pass more than a file, for example
   `+<line> <file>`. The editor mode MUST treat the **last** argument as the
   file and ignore the rest.
@@ -112,7 +107,7 @@ Permissions:
 ```json
 { "pid": 1234, "port": 51234, "token": "<43 chars base64url>",
   "version": "0.1.0", "protocol": { "major": 1, "minor": 0 },
-  "editor": "/abs/path/to/agents-bridge-gedit" }
+  "editor": "/abs/path/to/agents-bridge editor" }
 ```
 
 - **When it is written:** atomically (temp file then rename, mode 0600), and
@@ -121,8 +116,9 @@ Permissions:
   which means it holds this server's pid.
 - **`token`:** 32 random bytes from the OS RNG, encoded as base64url without
   padding. It is regenerated on every start.
-- **`editor`:** the absolute path of the `agents-bridge-gedit` entry point,
-  when it exists next to the server binary.
+- **`editor`:** the `$EDITOR` value for this install (10.6): the server
+  binary's absolute path, double-quoted if it contains whitespace, followed
+  by ` editor`.
 
 ### 4.4 Starting and finding the server
 
@@ -698,18 +694,19 @@ Exit codes:
   `agents-bridge: no editor to fall back to; set AGENTS_BRIDGE_FALLBACK_EDITOR`
   to stderr and exit 1.
 
-### 10.6 The `-gedit` entry point
+### 10.6 The `$EDITOR` value
 
-The `$EDITOR` entry point is `agents-bridge-gedit`, or
-`agents-bridge-gedit.exe` on Windows. Its file name MUST contain `gedit`.
-
-- Claude Code switches to its alternate screen for terminal editors but not
-  for GUI editors, which it recognises by a substring of the editor's base
-  name. It also passes no `-g file:line` arguments to gedit.
-- Looking like gedit keeps the conversation visible while the prompt is edited
-  elsewhere.
-- Installers MUST ship this name next to `agents-bridge`, and `bridge.json`'s
-  `editor` field MUST point at it.
+- `$EDITOR` is `<path to agents-bridge> editor`, with the path double-quoted
+  when it contains whitespace. `bridge.json`'s `editor` field holds this value
+  for the running server's binary (4.3). Installers print it.
+- The agent runs it the usual way, through a shell or by splitting on
+  whitespace, and appends the prompt file (and possibly `+<line>`, 2).
+- **Releasing the agent.** The editor command never waits for a person's edit.
+  Each answer (10.2) ends the command within the 10 s answer limit, and
+  `opened` ends it as soon as an editor client has the prompt. The agent gets
+  its screen back at once, so it does not sit frozen while the prompt is
+  edited elsewhere. The edited text returns later as a fill (9.4). This is
+  what keeps the conversation usable; no special executable name is needed.
 
 ## 11. Drivers
 
@@ -794,8 +791,8 @@ Windows:
       running.
 - [ ] The editor command never runs itself through `$VISUAL` or `$EDITOR`.
 - [ ] The editor command honours `/bin/sh` on unix and `cmd` on Windows.
-- [ ] Selecting the editor mode by file name works for `agents-bridge-gedit`
-      and `agents-bridge-gedit.exe`.
+- [ ] `bridge.json`'s `editor` value, run as `$EDITOR` through `/bin/sh` on
+      unix and `cmd` on Windows, runs the editor command.
 - [ ] Drafts survive a restart.
 - [ ] JSON-lines and HTTP sessions receive identical events.
 

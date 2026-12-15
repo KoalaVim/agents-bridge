@@ -1,7 +1,7 @@
 # Package a built agents-bridge.exe into a release zip (Windows).
 # usage: scripts/package.ps1 [-Bin PATH] [-Out DIR] [-Target TRIPLE]
 # Produces DIR\agents-bridge-<version>-<target>.zip holding agents-bridge.exe
-# and agents-bridge-gedit.exe (a copy; the file name selects editor mode).
+# (the editor command is `agents-bridge.exe editor`).
 param(
     [string]$Bin = "",
     [string]$Out = "dist",
@@ -29,10 +29,9 @@ $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("agents-bridge-pkg-" + [gu
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     Copy-Item -LiteralPath $Bin -Destination (Join-Path $stage "agents-bridge.exe")
-    Copy-Item -LiteralPath $Bin -Destination (Join-Path $stage "agents-bridge-gedit.exe")
     $zip = Join-Path $Out "$name.zip"
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-    Compress-Archive -Path (Join-Path $stage "agents-bridge.exe"), (Join-Path $stage "agents-bridge-gedit.exe") -DestinationPath $zip
+    Compress-Archive -Path (Join-Path $stage "agents-bridge.exe") -DestinationPath $zip
     Write-Output $zip
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue

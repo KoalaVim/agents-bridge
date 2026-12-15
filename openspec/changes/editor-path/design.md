@@ -31,7 +31,7 @@ Answering `write` moves the job into an "awaiting close" state tied to the edito
 `editor_cmd.rs` uses `std::net::TcpStream::connect_timeout(500ms)`, `set_read_timeout(10s)`, and line-buffered reads until the reply whose id matches `editor.call`. This keeps the startup cost low and the failure modes simple. Any error goes to `fallback.rs`.
 
 ### Name-based mode switch
-`main.rs` inspects `current_exe()` / `argv[0]` file stem (minus `.exe`). If it contains `gedit`, it dispatches to the editor mode with all arguments. Packaging creates a hardlink, so `current_exe` reports the link name on macOS and Linux. `argv[0]` is checked as well, for symlinks.
+*Superseded:* an `agents-bridge-gedit` name once selected editor mode, so Claude Code would treat the editor as a GUI editor and keep the conversation on screen. It was removed. The editor command already releases the agent at once (`opened` exits as soon as an editor client has the prompt), so the agent is never frozen during an edit. `$EDITOR` is now `<path> editor`, and `bridge.json`'s `editor` field carries that value.
 
 ### Driver trait
 `trait Driver { fn reaches(&self, key) -> bool; async fn press(&self, key, Key) -> Result<()> }`. Implementations: `ClientDriver(session_id)` (sends `driver.press`) and `HerdrAppDriver`. Resolution happens under the lock: newest matching client first, then built-in for `app:`. The press itself happens after the lock is released. `herdr_app` uses `tokio::process::Command` with `kill_on_drop` and a 5 s `timeout`, and `OnceLock` caches for the lookups.
@@ -44,4 +44,4 @@ Ops are computed on read: plugin first, then `"editor"` if editor seen and reach
 - [The agent re-reads the file later than close + 150 ms] → The delay is a single constant. Make it overridable by an env var for diagnosis, and revisit with real measurements.
 - [The close guard (2 s) confirms a delivery whose command crashed before writing] → The text is in history (`fill` and `expired` paths), and the draft is unchanged on a failed submit only if Enter also fails. Accepted: the invariant "never lose the prompt" holds through history.
 - [`current_exe` resolves symlinks on Linux (`/proc/self/exe`)] → Also check `argv[0]`. Document that hardlinks or copies are preferred.
-- [Claude Code's GUI-editor detection substring could change] → Isolated to the file name. The mode switch accepts any name containing `gedit`.
+- [An agent that does not split `$EDITOR` on whitespace cannot run `<path> editor`] → git, and Claude Code in the manual check, run it through a shell. Such an agent can use a one-line wrapper script.
