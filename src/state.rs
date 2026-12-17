@@ -4,6 +4,7 @@
 //! Sending on a session's unbounded outbox is not I/O, so events are queued
 //! while the lock is held.
 
+use crate::agent_ops::KeyItem;
 use crate::blog;
 use crate::config::Config;
 use crate::drafts::{merge, Draft};
@@ -16,7 +17,7 @@ use crate::session::{Session, SessionId};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify};
 
 #[derive(Debug, Clone)]
@@ -375,6 +376,18 @@ impl Bridge {
     /// (SPEC.md 8.8): a timeout, a closed session or a dropped waiter fail
     /// with `unavailable`; an error reply keeps its code.
     pub async fn call_client(&self, session: &str, op: &str, args: Value) -> OpResult {
+        self.call_client_within(session, op, args, self.config.reply_timeout)
+            .await
+    }
+
+    /// [`Bridge::call_client`] with its own reply timeout.
+    pub async fn call_client_within(
+        &self,
+        session: &str,
+        op: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> OpResult {
         let agent = args
             .get("agent")
             .and_then(Value::as_str)
@@ -403,7 +416,7 @@ impl Bridge {
             agent = &agent,
             target = session
         );
-        match tokio::time::timeout(self.config.reply_timeout, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(r)) => {
                 blog!(
                     Level::Info,
@@ -485,6 +498,50 @@ impl Bridge {
             ms = started.elapsed().as_millis(),
             path = r.as_ref().copied().unwrap_or("-"),
             result = r.as_ref().map_or_else(|e| e.code.as_str(), |_| "ok")
+        );
+        r
+    }
+
+    /// Press `items` for `canonical` through its driver, `gap` apart, and log
+    /// the sequence without its content (SPEC.md 4.2.1). The driver is chosen
+    /// under the lock; the lock is released before the press. Returns the
+    /// path used: `client`, `herdr-app`, `hc` or `mixed`.
+    pub async fn press_keys(
+        &self,
+        canonical: &str,
+        items: &[KeyItem],
+        gap: Duration,
+    ) -> Result<&'static str, BridgeError> {
+        let started = Instant::now();
+        let route = self.lock().driver_for(canonical);
+        let Some(route) = route else {
+            blog!(
+                Level::Info,
+                "agent.keys",
+                agent = canonical,
+                route = "-",
+                items = items.len(),
+                outcome = ErrorCode::NoDriver.as_str(),
+                ms = 0
+            );
+            return Err(BridgeError::new(
+                ErrorCode::NoDriver,
+                format!("no driver reaches {canonical}"),
+            ));
+        };
+        let r = crate::drivers::press_keys(self, canonical, &route, items, gap).await;
+        blog!(
+            Level::Info,
+            "agent.keys",
+            agent = canonical,
+            route = match (&r, &route) {
+                (Ok(path), _) => path,
+                (Err(_), DriverRoute::Client(_)) => "client",
+                (Err(_), DriverRoute::HerdrApp { .. }) => "herdr-app",
+            },
+            items = items.len(),
+            outcome = r.as_ref().map_or_else(|e| e.code.as_str(), |_| "ok"),
+            ms = started.elapsed().as_millis()
         );
         r
     }

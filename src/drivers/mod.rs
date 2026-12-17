@@ -6,9 +6,11 @@
 pub mod client;
 pub mod herdr_app;
 
+use crate::agent_ops::KeyItem;
 use crate::proto::BridgeError;
 use crate::session::SessionId;
 use crate::state::Bridge;
+use std::time::Duration;
 
 /// A key the bridge asks a driver to press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +59,25 @@ pub async fn press(
             .map(|()| "client"),
         DriverRoute::HerdrApp { id, scope } => {
             herdr_app::press(&bridge.config, id, scope.as_deref(), key).await
+        }
+    }
+}
+
+/// Press a sequence for `canonical` via `route`, `gap` apart. On a failed
+/// item the error carries `data: {pressed}`. Never call under the state lock.
+pub async fn press_keys(
+    bridge: &Bridge,
+    canonical: &str,
+    route: &DriverRoute,
+    items: &[KeyItem],
+    gap: Duration,
+) -> Result<&'static str, BridgeError> {
+    match route {
+        DriverRoute::Client(session) => client::press_keys(bridge, session, canonical, items, gap)
+            .await
+            .map(|()| "client"),
+        DriverRoute::HerdrApp { id, scope } => {
+            herdr_app::press_keys(&bridge.config, id, scope.as_deref(), items, gap).await
         }
     }
 }

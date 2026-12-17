@@ -115,15 +115,17 @@ file starts, so two files at most are kept. `AGENTS_BRIDGE_LOG` sets the level:
 settings (4.7). Info covers the server's start
 (with the launcher's pid and command line) and stop (with the reason), sessions,
 `hello`, registrations, failed requests, daemon-to-client requests and the
-editor round trip. Debug adds every request and every draft change. The token
-and draft texts are never logged; a text appears only as its length and a short
-hash.
+editor round trip, and each `agent.keys` sequence (9.6: its agent, route, item
+count, outcome and duration). Debug adds every request and every draft change.
+The token and draft texts are never logged; a text appears only as its length
+and a short hash. The keys and text of an `agent.keys` sequence are never
+logged, at any level.
 
 ### 4.3 Discovery file `bridge.json`
 
 ```json
 { "pid": 1234, "port": 51234, "token": "<43 chars base64url>",
-  "version": "0.1.0", "protocol": { "major": 1, "minor": 0 },
+  "version": "0.1.0", "protocol": { "major": 1, "minor": 1 },
   "editor": "/abs/path/to/agents-bridge editor",
   "editor_pane": { "direction": "right", "size": 0.5 } }
 ```
@@ -452,8 +454,11 @@ The checks, in this order:
 
 Any other op before a successful `hello` fails with `bad_request`.
 
-The result is `{ "version": {major, minor}, "session": "<session id>" }`. A
-session id is `s<pid>-<n>` (the server's process id and a per-run counter), so
+The result is `{ "version": {major, minor}, "session": "<session id>" }`,
+with the bridge's own version: **1.1**. A client reads the minor to learn
+which optional ops exist: `agent.keys` (8.5, 9.6) is there from 1.1. A client
+that says 1.0 is served exactly as before. A session
+id is `s<pid>-<n>` (the server's process id and a per-run counter), so
 ids are unique across server restarts.
 
 `name` labels this client in `by` fields and in claim lists. It defaults to
@@ -477,13 +482,13 @@ Roles do not restrict which ops a client may send; they only affect routing.
 |---|---|
 | `unauthorized` | Missing or wrong token. |
 | `version` | Unsupported major version. |
-| `bad_request` | Malformed args, unknown op, nothing to submit, unknown history id. |
+| `bad_request` | Malformed args, unknown op, nothing to submit, unknown history id, an invalid `agent.keys` sequence (9.6). |
 | `conflict` | Stale `base`; `data` is the current `{text, rev}`. |
-| `unsupported` | No adapter can do this op for this agent. |
+| `unsupported` | No adapter can do this op for this agent; the agent's client driver does not know `driver.keys`; non-ASCII text through the `hc` fallback (11.1). |
 | `no_driver` | Op needs key presses and no driver reaches the agent. |
 | `not_applied` | The plugin answered `applied:false`; `data` is `{reason}`. |
 | `expired` | Editor round trip not picked up in time. |
-| `unavailable` | Plugin or driver gone, timed out or failed; other internal failure. |
+| `unavailable` | Plugin or driver gone, timed out or failed; other internal failure. An `agent.keys` failure carries `data: {pressed}` (9.6). |
 
 ### 8.5 Client-to-daemon ops
 
@@ -503,6 +508,7 @@ Roles do not restrict which ops a client may send; they only affect routing.
 | `agent.fill` | `{agent, text?}` | `{}` |
 | `agent.submit` | `{agent, text?}` | `{text: "", rev}` |
 | `agent.steer` | `{agent, text?}` | `{text: "", rev}` |
+| `agent.keys` | `{agent, keys, gap_ms?}` | `{}` |
 | `plugin.register` | `{agent?, session?, ops}` | `{agent}` |
 | `driver.register` | `{agents}` | `{}` |
 | `shutdown` | `{}` | `{}`, then the server exits |
@@ -518,6 +524,10 @@ Roles do not restrict which ops a client may send; they only affect routing.
   not changed.
 - **`agent.submit` and `agent.steer`:** without `text`, the current draft is
   used.
+- **`agent.keys`** (since 1.1): presses `keys` in the agent's terminal
+  through its driver and answers once all were pressed. `keys` is a list of
+  `{key}` or `{text}` items, and `gap_ms` is the pause between items. The
+  vocabulary, limits, ordering and errors are in 9.6.
 - **`plugin.register`:** at least one of `agent` or `session` is required.
   `ops` lists the subset of `read`, `fill`, `submit`, `steer` the plugin can
   do; unknown ops are dropped. An agent has at most one plugin: a newer
@@ -563,9 +573,18 @@ Roles do not restrict which ops a client may send; they only affect routing.
 | `submit` | plugin | `{agent, text}` | `{applied, reason?}` |
 | `steer` | plugin | `{agent, text}` | `{applied, reason?}` |
 | `driver.press` | driver | `{agent, key}` | `{}` |
+| `driver.keys` | driver | `{agent, keys, gap_ms}` | `{}` |
 
 - `key` is `"editor"` (open the external editor, Ctrl-G) or `"enter"` (send
   the prompt). The driver maps them to its own key names.
+- `driver.keys` (since 1.1) carries an `agent.keys` sequence (9.6): `keys` is
+  the validated list of `{key}` and `{text}` items, and `gap_ms` the pause
+  between items (already defaulted). The driver presses them in order and
+  answers `{}` when all were pressed. If it fails midway it answers an error
+  with `data: {pressed}`, the count already pressed. A driver that answers
+  `bad_request` or `unsupported`, which includes one that does not know the
+  request, makes the op fail with `unsupported`. Its reply timeout is **10 s
+  plus `gap_ms` per item**, not 10 s.
 - `cursor` in a `read` result is a character offset and is informational.
 - The reply timeout is **10 s**. On timeout the request fails with
   `unavailable`.
@@ -635,13 +654,67 @@ The draft is not modified.
 - On success the draft becomes `""` with a bumped revision.
 - On any failure the draft is unchanged.
 
+### 9.6 Key presses: `agent.keys`
+
+`agent.keys {agent, keys, gap_ms?}` (since protocol 1.1) presses a short
+sequence in the agent's terminal, so a client can answer a dialog the agent
+shows (a permission prompt, a plan approval). The bridge knows nothing about
+dialogs: it presses what it is told.
+
+**Items.** Each item of `keys` is exactly one of:
+
+- `{key}`, one of `up`, `down`, `left`, `right`, `enter`, `tab`, `escape`,
+  `space`, `backspace`, `0` to `9`;
+- `{text}`, literal text typed as the person would. It has no Enter: send
+  `{key: "enter"}` as its own item.
+
+There are no modifier chords (`ctrl+c`), function keys or raw bytes.
+
+**Validation.** The op fails with `bad_request`, pressing nothing, when:
+
+- `keys` is empty or has more than **64** items;
+- an item has both or neither of `key` and `text`;
+- a `key` is not in the list above;
+- a `text` is empty, longer than **1000** characters, or holds a control
+  character (a newline or tab included);
+- `gap_ms` is not an integer from 0 to **1000**. The default is **50**.
+
+**Routing.** The driver is the one that reaches the agent (11): a client
+driver, else the built-in one for `app:` keys. No "editor seen" condition
+applies. With no driver the op fails with `no_driver`.
+
+**Ordering.** A sequence is a job in the agent's lane (10.1). It waits for the
+agent's pending round trip, if any, and for the jobs queued before it; then it
+runs alone, and no other job or sequence for the agent starts until it ends.
+So a sequence behind a deliver that waits for its editor call starts up to
+15 s late. The bridge waits `gap_ms` between items, not before the first or
+after the last.
+
+**Result.** `{}` once every item was pressed. A failed item stops the
+sequence: the op fails with `unavailable` and `data: {pressed}`, the number of
+items already pressed. A client driver's error keeps its code (a code that
+means "no such request" becomes `unsupported`, 8.8).
+
+**Callers check the screen.** The bridge reports what it pressed, not what the
+program did, and cannot see the screen. A dialog may close between the
+caller's check and the press, and the keys would land on the next screen. A
+caller therefore sends short sequences and reads the screen between them.
+
+**Log.** Each sequence is one Info line, `agent.keys`, with `agent`, `route`
+(`client`, `herdr-app`, `hc`, or `mixed` when the built-in driver used both
+for different items), `items`, `outcome` (`ok` or the error code) and `ms`.
+It never holds the keys or the text.
+
 ## 10. Editor round trip
 
 ### 10.1 Exchange (server side)
 
 Per canonical agent:
 
-- **At most one pending round trip.** Later ones wait in a FIFO queue.
+- **At most one pending job.** Later ones wait in a FIFO queue. The jobs are
+  round trips (read, deliver) and key sequences (`agent.keys`, 9.6). A key
+  sequence has no editor call and no timeout: it is pending while its items
+  are pressed, and it ends when the last one is pressed or one fails.
 - A round trip becomes pending when it enters an empty lane, or when the one
   before it ends. At that moment:
   - if the job asks for a press, the bridge has a driver press `editor`. A
@@ -811,6 +884,28 @@ This driver reaches `app:` keys on every OS.
 4. Each command has a **5 s** timeout. Arguments are passed as a vector, never
    through a shell.
 
+**Sequences** (`agent.keys`, 9.6) are pressed one item at a time, `gap_ms`
+apart, and each item takes steps 1 to 4 on its own:
+
+- a `{key}` item is `herdr-app do terminal.send_key '{"terminal":"<id>","keys":"<k>"}'`;
+- a `{text}` item is `herdr-app do terminal.send_text '{"terminal":"<id>","text":"<text>"}'`,
+  which pastes the whole text as the person would (bracketed when the program
+  asked for it) and sends no Enter;
+- the fallback is one `hc keys <id> <k>...` command per item.
+
+| Key | `<k>` for `send_key` | `<k>` for `hc keys` |
+|---|---|---|
+| `up`, `down`, `left`, `right`, `enter`, `tab`, `space`, `backspace` | the same | the same |
+| `escape` | `escape` | `esc` |
+| `0` to `9` | the digit | the digit |
+
+In the `hc` fallback a `{text}` item is pressed as single-character keys, one
+argument per character with `space` for a space, in one command. That works
+only for ASCII text: other text fails with `unsupported`. The first item that
+cannot be pressed stops the sequence (`unavailable` or `unsupported`, with
+`data: {pressed}`). `send_key` and `send_text` need the terminal to have a
+view; `hc keys` does not.
+
 Finding the CLIs:
 
 - Search `PATH` first (on Windows, using `PATHEXT`).
@@ -832,6 +927,8 @@ Finding the CLIs:
   key matches if it is the agent's canonical key or one of its aliases.
 - A client driver takes precedence over the built-in driver. Among clients,
   the most recently registered matching one wins.
+- A client driver answers `driver.keys` (8.8) for `agent.keys`. One that does
+  not know the request makes `agent.keys` fail with `unsupported`.
 - Every host other than `app` (`herdr`, `nvim`, …) is reachable **only**
   through a client driver.
 
@@ -842,7 +939,9 @@ Finding the CLIs:
 | Round trip timeout (from the press returning; `AGENTS_BRIDGE_ROUND_TRIP_MS`) | 15 s |
 | Deliver-to-Enter delay (from the editor command closing) | 150 ms |
 | Delivery confirmation guard | 2 s |
-| Daemon-to-client reply timeout | 10 s |
+| Daemon-to-client reply timeout (`driver.keys`: plus `gap_ms` per item) | 10 s |
+| `agent.keys` limits: items / characters of a `text` | 64 / 1000 |
+| `agent.keys` `gap_ms`: default / maximum | 50 ms / 1000 ms |
 | Editor command: connect / answer | 500 ms / 10 s |
 | Client start wait (4.4) | 3 s |
 | First-byte timeout | 5 s |
@@ -871,6 +970,9 @@ Windows:
 - [ ] An alias and its host key share one draft, and events carry the
       canonical key.
 - [ ] Two deliveries in a row arrive on consecutive editor calls.
+- [ ] `agent.keys` follows 9.6: an invalid sequence presses nothing, two
+      sequences for one agent never interleave, and a failed item stops the
+      sequence with `data: {pressed}`.
 - [ ] An expired delivery is in history and `expired` is emitted.
 - [ ] `editor.open` goes only to the claimant while a claim is held.
 - [ ] The editor command falls back within about 500 ms when no server is

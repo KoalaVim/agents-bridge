@@ -212,6 +212,7 @@ fn dispatch_op(bridge: &Arc<Bridge>, session: &SessionId, op: &str, args: Value)
         "agent.read" => return agent_ops::read(bridge, session, &args),
         "agent.fill" => return agent_ops::fill(bridge, &args),
         "agent.submit" => return agent_ops::submit_or_steer(bridge, session, &args, true),
+        "agent.keys" => return agent_ops::keys(bridge, &args),
         "agent.steer" => return agent_ops::submit_or_steer(bridge, session, &args, false),
         "driver.register" => crate::drivers::client::register(bridge, session, &args),
         "editor.call" => {

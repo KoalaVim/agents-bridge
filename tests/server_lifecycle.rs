@@ -54,7 +54,7 @@ async fn bridge_json_contents_and_modes() {
         .token()
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-    assert_eq!(v["protocol"], json!({"major": 1, "minor": 0}));
+    assert_eq!(v["protocol"], json!({"major": 1, "minor": 1}));
     assert!(v["version"].is_string());
     #[cfg(unix)]
     {

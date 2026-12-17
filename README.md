@@ -111,7 +111,7 @@ access list inherited from your profile is kept and never widened. It holds `dra
 find the server:
 
 ```json
-{"pid":1234,"port":51234,"token":"<43 chars base64url>","version":"0.1.0","protocol":{"major":1,"minor":0}}
+{"pid":1234,"port":51234,"token":"<43 chars base64url>","version":"0.1.0","protocol":{"major":1,"minor":1}}
 ```
 
 The token is new on every start. `bridge.json` exists only while a server is
@@ -161,7 +161,7 @@ A plugin client (the thing living inside an agent's UI):
 
 ```
 > {"t":"req","id":1,"op":"hello","args":{"version":{"major":1,"minor":0},"role":"plugin","name":"my-plugin","token":"<token>"}}
-< {"t":"res","id":1,"ok":true,"result":{"version":{"major":1,"minor":0},"session":"<session id>"}}
+< {"t":"res","id":1,"ok":true,"result":{"version":{"major":1,"minor":1},"session":"<session id>"}}
 > {"t":"req","id":2,"op":"plugin.register","args":{"agent":"app:t1","session":"session:s1","ops":["read","fill","submit","steer"]}}
 < {"t":"res","id":2,"ok":true,"result":{"agent":"app:t1"}}
 > {"t":"req","id":3,"op":"subscribe","args":{"agent":"app:t1"}}
@@ -193,7 +193,7 @@ A `ui` client (the user's side) edits the draft and triggers the agent:
 
 ```
 > {"t":"req","id":1,"op":"hello","args":{"version":{"major":1,"minor":0},"role":"ui","name":"my-ui","token":"<token>"}}
-< {"t":"res","id":1,"ok":true,"result":{"version":{"major":1,"minor":0},"session":"<session id>"}}
+< {"t":"res","id":1,"ok":true,"result":{"version":{"major":1,"minor":1},"session":"<session id>"}}
 > {"t":"req","id":2,"op":"draft.get","args":{"agent":"session:s1"}}
 < {"t":"res","id":2,"ok":true,"result":{"agent":"app:t1","text":"","rev":0,"ops":{"read":"plugin","fill":"plugin","submit":"plugin","steer":"plugin"}}}
 > {"t":"req","id":3,"op":"draft.put","args":{"agent":"app:t1","text":"fix the bug","base":0}}
@@ -339,6 +339,37 @@ editor command at least once (press Ctrl-G yourself once), and only when a
 is usable; `agent.fill` on an editor-seen agent with no driver fails with
 `no_driver`. Steer has no editor path.
 
+### Pressing keys: `agent.keys` (protocol 1.1)
+
+A client can press a short sequence in an agent's terminal, for example to
+answer a permission prompt or reject a plan. `hello` reports the bridge's
+version; `agent.keys` exists from `{major: 1, minor: 1}`.
+
+```
+> {"t":"req","id":5,"op":"agent.keys","args":{"agent":"app:t1","keys":[{"key":"3"},{"text":"split step 3"},{"key":"enter"}]}}
+< {"t":"res","id":5,"ok":true,"result":{}}
+```
+
+- Each item is `{key}` or `{text}`. A `key` is `up`, `down`, `left`, `right`,
+  `enter`, `tab`, `escape`, `space`, `backspace` or a digit `0`-`9`. A `text`
+  is typed literally (no Enter: send `{key:"enter"}` as its own item), up to
+  1000 characters, with no control characters. At most 64 items.
+- `gap_ms` (0-1000, default 50) is the pause between items.
+- The sequence runs alone in the agent's lane, after any editor round trip
+  that is pending, so it can start up to 15 s late.
+- It goes through the agent's driver: a client driver gets
+  `driver.keys {agent, keys, gap_ms}` (reply `{}`; a driver that does not know
+  it makes the op fail with `unsupported`), and the built-in driver uses
+  `herdr-app do terminal.send_key` / `terminal.send_text`, falling back to
+  `hc keys` item by item (the fallback types ASCII text only).
+- Errors: `bad_request` (invalid sequence, nothing pressed), `no_driver`,
+  `unsupported`, and `unavailable` with `data: {pressed}` when an item failed:
+  the sequence stops there.
+- The bridge cannot see the screen. Send short sequences and read the screen
+  between them, so keys never land on the wrong dialog.
+- `bridge.log` records each sequence (agent, route, item count, outcome) and
+  never its keys or text.
+
 ### Client drivers (e.g. Neovim hosting the agent in a terminal buffer)
 
 A client that can type into the agent's terminal registers as its driver and
@@ -353,7 +384,10 @@ registration wins, and it beats the built-in driver.
 > {"t":"res","id":"d1","ok":true,"result":{}}
 ```
 
-`key` is `"editor"` (send Ctrl-G) or `"enter"` (send the prompt). Reply
+`key` is `"editor"` (send Ctrl-G) or `"enter"` (send the prompt). A driver
+that can also answer `driver.keys {agent, keys, gap_ms}` (see `agent.keys`
+above) presses its items in order and replies `{}`; without it, `agent.keys`
+fails with `unsupported`. Reply
 within 10 s; an error reply (`{"code":"unavailable",...}`) is passed through
 to the caller. `driver.register` replaces the session's whole set (send
 `[]` to stop driving); closing the connection removes it.

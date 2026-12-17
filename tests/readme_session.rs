@@ -14,7 +14,7 @@ async fn readme_plugin(s: &Server) -> Client {
     let mut p = s.connect().await;
     let r = p.req("hello", s.hello_args("plugin", "my-plugin")).await;
     assert_eq!(r["id"], 1);
-    assert_eq!(r["result"]["version"], json!({"major":1,"minor":0}));
+    assert_eq!(r["result"]["version"], json!({"major":1,"minor":1}));
     assert!(r["result"]["session"].is_string());
     let r = p
         .req(
@@ -60,7 +60,7 @@ async fn readme_ui_session() {
     let mut ui = s.connect().await;
     let r = ui.req("hello", s.hello_args("ui", "my-ui")).await;
     assert_eq!(r["id"], 1);
-    assert_eq!(r["result"]["version"], json!({"major":1,"minor":0}));
+    assert_eq!(r["result"]["version"], json!({"major":1,"minor":1}));
     let g = ui.req("draft.get", json!({"agent":"session:s1"})).await;
     assert_eq!(
         g,

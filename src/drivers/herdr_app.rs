@@ -5,8 +5,9 @@
 //! null stdio and a per-command timeout, and are killed on timeout.
 
 use super::PressKey;
+use crate::agent_ops::{KeyItem, NamedKey};
 use crate::config::Config;
-use crate::proto::BridgeError;
+use crate::proto::{BridgeError, ErrorCode};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -153,6 +154,118 @@ pub async fn press(
         config.driver_cmd_timeout,
     )
     .await
+}
+
+/// Production entry point for a sequence: resolve (and cache) both CLIs,
+/// then press each item.
+pub async fn press_keys(
+    config: &Config,
+    id: &str,
+    scope: Option<&str>,
+    items: &[KeyItem],
+    gap: Duration,
+) -> Result<&'static str, BridgeError> {
+    let herdr_app = resolve(Cli::HerdrApp, config);
+    let hc = resolve(Cli::Hc, config);
+    press_items(
+        herdr_app.as_deref(),
+        hc.as_deref(),
+        id,
+        scope,
+        items,
+        gap,
+        config.driver_cmd_timeout,
+    )
+    .await
+}
+
+/// The name `hc keys` knows for `key`.
+fn hc_name(key: NamedKey) -> &'static str {
+    match key {
+        NamedKey::Escape => "esc",
+        k => k.as_str(),
+    }
+}
+
+/// Press a sequence with explicit CLI paths (`None` = not found), one item
+/// at a time with `gap` between items, stopping at the first item that
+/// cannot be pressed: the error carries `data: {pressed}`. Each item tries
+/// herdr-app first and falls back to `hc` on its own (SPEC.md 11.1).
+/// Returns the path used: `herdr-app`, `hc` or `mixed`.
+pub async fn press_items(
+    herdr_app: Option<&Path>,
+    hc: Option<&Path>,
+    id: &str,
+    scope: Option<&str>,
+    items: &[KeyItem],
+    gap: Duration,
+    timeout: Duration,
+) -> Result<&'static str, BridgeError> {
+    let mut via: Option<&'static str> = None;
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 && !gap.is_zero() {
+            tokio::time::sleep(gap).await;
+        }
+        match press_item(herdr_app, hc, id, scope, item, timeout).await {
+            Ok(path) => {
+                via = Some(match via {
+                    Some(p) if p != path => "mixed",
+                    _ => path,
+                })
+            }
+            Err(e) => return Err(e.with_data(serde_json::json!({"pressed": i}))),
+        }
+    }
+    Ok(via.unwrap_or("herdr-app"))
+}
+
+async fn press_item(
+    herdr_app: Option<&Path>,
+    hc: Option<&Path>,
+    id: &str,
+    scope: Option<&str>,
+    item: &KeyItem,
+    timeout: Duration,
+) -> Result<&'static str, BridgeError> {
+    if let Some(p) = herdr_app {
+        let (op, json) = match item {
+            KeyItem::Key(k) => (
+                "terminal.send_key",
+                serde_json::json!({"terminal": id, "keys": k.as_str()}),
+            ),
+            KeyItem::Text(t) => (
+                "terminal.send_text",
+                serde_json::json!({"terminal": id, "text": t}),
+            ),
+        };
+        let args = ["do".to_owned(), op.to_owned(), json.to_string()];
+        if run(p, &args, scope, timeout).await {
+            return Ok("herdr-app");
+        }
+    }
+    if let Some(p) = hc {
+        let mut args = vec!["keys".to_owned(), id.to_owned()];
+        match item {
+            KeyItem::Key(k) => args.push(hc_name(*k).to_owned()),
+            // One single-character key per character: `hc keys` can't paste.
+            KeyItem::Text(t) if t.is_ascii() => args.extend(t.chars().map(|c| match c {
+                ' ' => "space".to_owned(),
+                c => c.to_string(),
+            })),
+            KeyItem::Text(_) => {
+                return Err(BridgeError::new(
+                    ErrorCode::Unsupported,
+                    "hc keys cannot type non-ASCII text",
+                ))
+            }
+        }
+        if run(p, &args, scope, timeout).await {
+            return Ok("hc");
+        }
+    }
+    Err(BridgeError::unavailable(
+        "could not press the key with herdr-app or hc",
+    ))
 }
 
 /// Run one command; true on exit status 0. A timeout kills the child.
@@ -427,6 +540,251 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.code, crate::proto::ErrorCode::Unavailable);
+    }
+
+    #[cfg(unix)]
+    mod items {
+        use super::*;
+        use crate::agent_ops::{KeyItem, NamedKey};
+        use crate::proto::ErrorCode;
+        use serde_json::json;
+        use std::time::Instant;
+
+        fn key(k: NamedKey) -> KeyItem {
+            KeyItem::Key(k)
+        }
+
+        fn text(t: &str) -> KeyItem {
+            KeyItem::Text(t.to_owned())
+        }
+
+        /// Fails (exit 1) on its `n`-th call, counting its own log's lines.
+        fn failing_on(n: u32, log: &Path) -> String {
+            format!(
+                "[ \"$(/usr/bin/wc -l < {})\" -eq {n} ] && exit 1\nexit 0",
+                log.display()
+            )
+        }
+
+        #[tokio::test]
+        async fn keys_and_text_use_send_key_and_send_text() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, "exit 0");
+            let c = stub(d.path(), "hc", &log, "exit 0");
+            let items = [
+                key(NamedKey::Digit(3)),
+                text("split \"step\" 3"),
+                key(NamedKey::Escape),
+                key(NamedKey::Enter),
+            ];
+            let via = press_items(
+                Some(&h),
+                Some(&c),
+                "t1",
+                Some("/s"),
+                &items,
+                Duration::ZERO,
+                T,
+            )
+            .await
+            .unwrap();
+            assert_eq!(via, "herdr-app");
+            let h = h.display();
+            let end = "HC_TERMINAL_SOCKET=/s";
+            assert_eq!(
+                lines(&log),
+                vec![
+                    format!("{h} do terminal.send_key {{\"keys\":\"3\",\"terminal\":\"t1\"}} {end}"),
+                    format!(
+                        "{h} do terminal.send_text {{\"terminal\":\"t1\",\"text\":\"split \\\"step\\\" 3\"}} {end}"
+                    ),
+                    format!("{h} do terminal.send_key {{\"keys\":\"escape\",\"terminal\":\"t1\"}} {end}"),
+                    format!("{h} do terminal.send_key {{\"keys\":\"enter\",\"terminal\":\"t1\"}} {end}"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn every_named_key_has_its_herdr_app_name() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, "exit 0");
+            let names = [
+                "up",
+                "down",
+                "left",
+                "right",
+                "enter",
+                "tab",
+                "escape",
+                "space",
+                "backspace",
+                "0",
+                "1",
+                "9",
+            ];
+            let items: Vec<KeyItem> = names
+                .iter()
+                .map(|n| key(NamedKey::parse(n).unwrap()))
+                .collect();
+            press_items(Some(&h), None, "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap();
+            let got = lines(&log);
+            assert_eq!(got.len(), names.len());
+            for (line, name) in got.iter().zip(names) {
+                assert!(
+                    line.contains(&format!("\"keys\":\"{name}\"")),
+                    "{name}: {line}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn falls_back_to_hc_for_the_failing_item_only() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let (hlog, clog) = (d.path().join("hlog"), d.path().join("clog"));
+            // herdr-app fails on its 2nd call: the text item.
+            let h = stub(d.path(), "herdr-app", &hlog, &failing_on(2, &hlog));
+            let c = stub(d.path(), "hc", &clog, "exit 0");
+            let items = [
+                key(NamedKey::Down),
+                text("a b"),
+                key(NamedKey::Escape),
+                key(NamedKey::Enter),
+            ];
+            let via = press_items(
+                Some(&h),
+                Some(&c),
+                "t1",
+                Some("/s"),
+                &items,
+                Duration::ZERO,
+                T,
+            )
+            .await
+            .unwrap();
+            assert_eq!(via, "mixed");
+            let hl = lines(&hlog);
+            assert_eq!(hl.len(), 4, "{hl:?}");
+            assert!(hl[0].contains("\"keys\":\"down\""), "{hl:?}");
+            assert!(hl[1].contains("terminal.send_text"), "{hl:?}");
+            assert!(hl[2].contains("\"keys\":\"escape\""), "{hl:?}");
+            assert!(hl[3].contains("\"keys\":\"enter\""), "{hl:?}");
+            // Only the text went to hc, one character per argument.
+            assert_eq!(
+                lines(&clog),
+                vec![format!(
+                    "{} keys t1 a space b HC_TERMINAL_SOCKET=/s",
+                    c.display()
+                )]
+            );
+        }
+
+        #[tokio::test]
+        async fn without_herdr_app_hc_gets_every_item() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let c = stub(d.path(), "hc", &log, "exit 0");
+            let items = [
+                key(NamedKey::Escape),
+                key(NamedKey::Digit(2)),
+                key(NamedKey::Space),
+                text("Hi, you 9"),
+                key(NamedKey::Enter),
+            ];
+            let via = press_items(None, Some(&c), "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap();
+            assert_eq!(via, "hc");
+            let c = c.display();
+            let end = "HC_TERMINAL_SOCKET=";
+            assert_eq!(
+                lines(&log),
+                vec![
+                    format!("{c} keys t1 esc {end}"),
+                    format!("{c} keys t1 2 {end}"),
+                    format!("{c} keys t1 space {end}"),
+                    format!("{c} keys t1 H i , space y o u space 9 {end}"),
+                    format!("{c} keys t1 enter {end}"),
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn non_ascii_text_is_unsupported_in_the_fallback_only() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, "exit 0");
+            let c = stub(d.path(), "hc", &log, "exit 0");
+            let items = [key(NamedKey::Digit(1)), text("héllo")];
+            // herdr-app pastes it whole.
+            press_items(Some(&h), Some(&c), "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap();
+            assert_eq!(lines(&log).len(), 2);
+            // hc cannot.
+            let log2 = d.path().join("log2");
+            let c2 = stub(d.path(), "hc2", &log2, "exit 0");
+            let e = press_items(None, Some(&c2), "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Unsupported);
+            assert_eq!(e.data, Some(json!({"pressed": 1})));
+            assert_eq!(lines(&log2).len(), 1, "only the digit was pressed");
+        }
+
+        #[tokio::test]
+        async fn the_first_failed_item_stops_the_sequence() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, &failing_on(3, &log));
+            let items: Vec<KeyItem> = (1..=4).map(|n| key(NamedKey::Digit(n))).collect();
+            let e = press_items(Some(&h), None, "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Unavailable);
+            assert_eq!(e.data, Some(json!({"pressed": 2})));
+            assert_eq!(lines(&log).len(), 3, "item 4 was never tried");
+            // Nothing found at all: nothing pressed.
+            let e = press_items(None, None, "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::Unavailable);
+            assert_eq!(e.data, Some(json!({"pressed": 0})));
+        }
+
+        #[tokio::test]
+        async fn items_are_gap_apart() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, "exit 0");
+            let items: Vec<KeyItem> = (1..=3).map(|n| key(NamedKey::Digit(n))).collect();
+            let start = Instant::now();
+            press_items(
+                Some(&h),
+                None,
+                "t1",
+                None,
+                &items,
+                Duration::from_millis(200),
+                T,
+            )
+            .await
+            .unwrap();
+            // Two gaps: none before the first item or after the last.
+            let took = start.elapsed();
+            assert!(took >= Duration::from_millis(400), "{took:?}");
+            assert_eq!(lines(&log).len(), 3);
+        }
     }
 
     #[cfg(unix)]

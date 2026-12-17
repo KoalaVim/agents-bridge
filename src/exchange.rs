@@ -7,6 +7,7 @@
 //! every timer carries the job's generation so a late timer can never expire
 //! a newer job.
 
+use crate::agent_ops::KeyItem;
 use crate::blog;
 use crate::drafts::{BridgeWrite, Reason};
 use crate::drivers::PressKey;
@@ -19,7 +20,7 @@ use crate::state::{Bridge, State};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
@@ -28,6 +29,9 @@ pub enum JobKind {
     Read { by: Option<String> },
     /// Deliver this text into the prompt box.
     Deliver(String),
+    /// Press these keys and text in the agent's terminal, `gap` apart. It
+    /// has no editor phase: it runs alone as soon as it is pending.
+    Keys { items: Vec<KeyItem>, gap: Duration },
 }
 
 impl JobKind {
@@ -35,6 +39,7 @@ impl JobKind {
         match self {
             JobKind::Read { .. } => "read",
             JobKind::Deliver(_) => "deliver",
+            JobKind::Keys { .. } => "keys",
         }
     }
 }
@@ -122,6 +127,11 @@ pub fn start_all(bridge: &Arc<Bridge>, starts: impl IntoIterator<Item = (String,
     for (canonical, gen) in starts {
         let bridge = bridge.clone();
         tokio::spawn(async move {
+            let keys = keys_job(&bridge.lock(), &canonical, gen);
+            if let Some((items, gap)) = keys {
+                run_keys(&bridge, &canonical, gen, items, gap).await;
+                return;
+            }
             let kind = lane_kind(&bridge.lock(), &canonical, gen);
             blog!(
                 Level::Info,
@@ -153,6 +163,35 @@ pub fn start_all(bridge: &Arc<Bridge>, starts: impl IntoIterator<Item = (String,
             start_all(&bridge, next.map(|g| (canonical.clone(), g)));
         });
     }
+}
+
+/// The pending job's items and gap when it is the keys job `gen`.
+fn keys_job(st: &State, canonical: &str, gen: u64) -> Option<(Vec<KeyItem>, Duration)> {
+    match st.lanes.get(canonical)?.pending.as_ref()? {
+        (
+            Job {
+                gen: g,
+                kind: JobKind::Keys { items, gap },
+                ..
+            },
+            _,
+        ) if *g == gen => Some((items.clone(), *gap)),
+        _ => None,
+    }
+}
+
+/// Press a keys job, then end it and start the next job. The lane is held
+/// meanwhile, so nothing else for the agent starts.
+async fn run_keys(
+    bridge: &Arc<Bridge>,
+    canonical: &str,
+    gen: u64,
+    items: Vec<KeyItem>,
+    gap: Duration,
+) {
+    let r = bridge.press_keys(canonical, &items, gap).await;
+    let next = finish(&mut bridge.lock(), canonical, gen, r.map(|_| ()));
+    start_all(bridge, next.map(|g| (canonical.to_owned(), g)));
 }
 
 fn lane_kind(st: &State, canonical: &str, gen: u64) -> &'static str {
@@ -296,6 +335,8 @@ pub async fn editor_call(bridge: &Arc<Bridge>, session: &str, args: &Value) -> O
                     *phase = Phase::Taken;
                     t
                 }
+                // The keys are being pressed: not an editor round trip.
+                JobKind::Keys { .. } => Taken::Nothing,
             },
             _ => Taken::Nothing,
         };

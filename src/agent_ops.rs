@@ -18,6 +18,7 @@ use crate::state::{Bridge, PluginReg, State};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Where an op goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,4 +349,291 @@ pub fn submit_or_steer(
         st.emit_draft_changed(&canonical, by.as_deref());
         Ok(text_rev(&st, &canonical))
     })
+}
+
+/// `agent.keys {agent, keys, gap_ms?}` (SPEC.md 8.5, 10.4). Validation and the
+/// driver check happen before this returns, and the sequence joins the
+/// agent's lane in arrival order, like [`read`]; the returned future waits
+/// for it to be pressed.
+pub fn keys(bridge: &Arc<Bridge>, args: &Value) -> OpFuture {
+    let (items, gap) = match parse_keys(args) {
+        Ok(p) => p,
+        Err(e) => return done(Err(e)),
+    };
+    let canonical = {
+        let mut st = bridge.lock();
+        match agent_entry(&mut st, args) {
+            Err(e) => return done(Err(e)),
+            Ok((_, c)) if st.driver_for(&c).is_none() => {
+                return done(Err(BridgeError::new(
+                    ErrorCode::NoDriver,
+                    "no driver reaches the agent",
+                )))
+            }
+            Ok((_, c)) => c,
+        }
+    };
+    let rx = exchange::enqueue(bridge, &canonical, JobKind::Keys { items, gap });
+    Box::pin(async move {
+        exchange::wait(rx).await?;
+        Ok(json!({}))
+    })
+}
+
+/// Most items one `agent.keys` sequence may hold (SPEC.md 8.5).
+pub const KEYS_MAX_ITEMS: usize = 64;
+/// Most characters in one `text` item.
+pub const KEYS_MAX_TEXT: usize = 1000;
+/// The default and the largest `gap_ms`.
+pub const KEYS_DEFAULT_GAP_MS: u64 = 50;
+pub const KEYS_MAX_GAP_MS: u64 = 1000;
+
+/// A key of the closed `agent.keys` vocabulary (SPEC.md 8.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Tab,
+    Escape,
+    Space,
+    Backspace,
+    Digit(u8),
+}
+
+const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
+impl NamedKey {
+    /// The protocol name, as sent in `{key}`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NamedKey::Up => "up",
+            NamedKey::Down => "down",
+            NamedKey::Left => "left",
+            NamedKey::Right => "right",
+            NamedKey::Enter => "enter",
+            NamedKey::Tab => "tab",
+            NamedKey::Escape => "escape",
+            NamedKey::Space => "space",
+            NamedKey::Backspace => "backspace",
+            NamedKey::Digit(n) => DIGITS[usize::from(n % 10)],
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<NamedKey> {
+        Some(match s {
+            "up" => NamedKey::Up,
+            "down" => NamedKey::Down,
+            "left" => NamedKey::Left,
+            "right" => NamedKey::Right,
+            "enter" => NamedKey::Enter,
+            "tab" => NamedKey::Tab,
+            "escape" => NamedKey::Escape,
+            "space" => NamedKey::Space,
+            "backspace" => NamedKey::Backspace,
+            d => match d.as_bytes() {
+                [b @ b'0'..=b'9'] => NamedKey::Digit(b - b'0'),
+                _ => return None,
+            },
+        })
+    }
+}
+
+/// One item of an `agent.keys` sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyItem {
+    Key(NamedKey),
+    /// Literal text, typed as the person would.
+    Text(String),
+}
+
+impl KeyItem {
+    /// The wire form: `{key}` or `{text}`.
+    pub fn to_json(&self) -> Value {
+        match self {
+            KeyItem::Key(k) => json!({"key": k.as_str()}),
+            KeyItem::Text(t) => json!({"text": t}),
+        }
+    }
+}
+
+fn parse_item(v: &Value, i: usize) -> Result<KeyItem, BridgeError> {
+    let bad = |m: &str| BridgeError::bad_request(format!("keys[{i}]: {m}"));
+    let Some(obj) = v.as_object() else {
+        return Err(bad("must be an object"));
+    };
+    match (obj.get("key"), obj.get("text")) {
+        (Some(_), Some(_)) => Err(bad("has both key and text")),
+        (None, None) => Err(bad("needs key or text")),
+        (Some(k), None) => k
+            .as_str()
+            .and_then(NamedKey::parse)
+            .map(KeyItem::Key)
+            .ok_or_else(|| bad("unknown key")),
+        (None, Some(t)) => {
+            let t = t.as_str().ok_or_else(|| bad("text must be a string"))?;
+            if t.is_empty() {
+                Err(bad("text is empty"))
+            } else if t.chars().count() > KEYS_MAX_TEXT {
+                Err(bad("text is too long"))
+            } else if t.chars().any(char::is_control) {
+                Err(bad("text has a control character"))
+            } else {
+                Ok(KeyItem::Text(t.to_owned()))
+            }
+        }
+    }
+}
+
+/// Validate `agent.keys` arguments (SPEC.md 8.5): the items and the gap
+/// between them. Nothing is pressed when this refuses.
+pub fn parse_keys(args: &Value) -> Result<(Vec<KeyItem>, Duration), BridgeError> {
+    let Some(Value::Array(list)) = args.get("keys") else {
+        return Err(BridgeError::bad_request("keys must be an array"));
+    };
+    if list.is_empty() || list.len() > KEYS_MAX_ITEMS {
+        return Err(BridgeError::bad_request(format!(
+            "keys must hold 1 to {KEYS_MAX_ITEMS} items"
+        )));
+    }
+    let items = list
+        .iter()
+        .enumerate()
+        .map(|(i, v)| parse_item(v, i))
+        .collect::<Result<Vec<_>, _>>()?;
+    let gap = match args.get("gap_ms") {
+        None | Some(Value::Null) => KEYS_DEFAULT_GAP_MS,
+        Some(v) => v
+            .as_u64()
+            .filter(|g| *g <= KEYS_MAX_GAP_MS)
+            .ok_or_else(|| {
+                BridgeError::bad_request(format!(
+                    "gap_ms must be an integer from 0 to {KEYS_MAX_GAP_MS}"
+                ))
+            })?,
+    };
+    Ok((items, Duration::from_millis(gap)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(args: Value) -> String {
+        let e = parse_keys(&args).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest, "{args}");
+        e.message
+    }
+
+    #[test]
+    fn accepts_the_vocabulary_and_defaults_the_gap() {
+        let names = [
+            "up",
+            "down",
+            "left",
+            "right",
+            "enter",
+            "tab",
+            "escape",
+            "space",
+            "backspace",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+        ];
+        let keys: Vec<Value> = names.iter().map(|n| json!({"key": n})).collect();
+        let (items, gap) = parse_keys(&json!({"keys": keys})).unwrap();
+        assert_eq!(gap, Duration::from_millis(50));
+        assert_eq!(items.len(), names.len());
+        for (item, name) in items.iter().zip(names) {
+            assert_eq!(item.to_json(), json!({"key": name}));
+        }
+        assert_eq!(items[9], KeyItem::Key(NamedKey::Digit(0)));
+        let (items, gap) =
+            parse_keys(&json!({"keys": [{"text": "héllo wörld"}], "gap_ms": 0})).unwrap();
+        assert_eq!(items, vec![KeyItem::Text("héllo wörld".into())]);
+        assert_eq!(gap, Duration::ZERO);
+        assert_eq!(
+            parse_keys(&json!({"keys": [{"key": "1"}], "gap_ms": 1000}))
+                .unwrap()
+                .1,
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            parse_keys(&json!({"keys": [{"key": "1"}], "gap_ms": null}))
+                .unwrap()
+                .1,
+            Duration::from_millis(50)
+        );
+    }
+
+    #[test]
+    fn refuses_a_bad_keys_list() {
+        refused(json!({}));
+        refused(json!({"keys": "1"}));
+        refused(json!({"keys": {"key": "1"}}));
+        refused(json!({"keys": []}));
+        let many = vec![json!({"key": "1"}); KEYS_MAX_ITEMS + 1];
+        refused(json!({ "keys": many }));
+        let max = vec![json!({"key": "1"}); KEYS_MAX_ITEMS];
+        assert_eq!(parse_keys(&json!({ "keys": max })).unwrap().0.len(), 64);
+    }
+
+    #[test]
+    fn refuses_bad_items() {
+        refused(json!({"keys": [{}]}));
+        refused(json!({"keys": [{"key": "1", "text": "a"}]}));
+        refused(json!({"keys": [1]}));
+        refused(json!({"keys": ["enter"]}));
+        // The error names the offending item.
+        assert!(refused(json!({"keys": [{"key": "1"}, {}]})).contains("keys[1]"));
+    }
+
+    #[test]
+    fn refuses_unknown_keys() {
+        for k in [
+            json!("ctrl+c"),
+            json!("Enter"),
+            json!("esc"),
+            json!("10"),
+            json!("a"),
+            json!("f1"),
+            json!(""),
+            json!(1),
+            json!(null),
+        ] {
+            refused(json!({"keys": [{"key": k}]}));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_text() {
+        refused(json!({"keys": [{"text": ""}]}));
+        refused(json!({"keys": [{"text": 5}]}));
+        refused(json!({"keys": [{"text": "a\nb"}]}));
+        refused(json!({"keys": [{"text": "a\tb"}]}));
+        refused(json!({"keys": [{"text": "a\u{1b}[A"}]}));
+        refused(json!({"keys": [{"text": "a\u{7f}"}]}));
+        let long = "é".repeat(KEYS_MAX_TEXT + 1);
+        refused(json!({"keys": [{"text": long}]}));
+        // The limit counts characters, not bytes.
+        let ok = "é".repeat(KEYS_MAX_TEXT);
+        assert!(parse_keys(&json!({"keys": [{"text": ok}]})).is_ok());
+    }
+
+    #[test]
+    fn refuses_a_bad_gap() {
+        for g in [json!(-1), json!(1001), json!(1.5), json!("50"), json!(true)] {
+            refused(json!({"keys": [{"key": "1"}], "gap_ms": g}));
+        }
+    }
 }
