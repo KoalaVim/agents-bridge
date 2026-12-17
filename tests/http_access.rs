@@ -105,7 +105,7 @@ async fn missing_or_wrong_token_is_401_and_creates_no_session() {
         no_cors(&r);
     }
     assert!(run.bridge.lock().sessions.is_empty());
-    run.bridge.request_shutdown();
+    run.bridge.request_shutdown("test");
     let _ = run.join.await;
 }
 

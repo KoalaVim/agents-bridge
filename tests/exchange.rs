@@ -551,3 +551,106 @@ async fn builtin_herdr_app_driver_end_to_end() {
         "{calls}"
     );
 }
+
+/// A claimed editor client `nv` for AGENT (with a driver, so fill has a path).
+async fn claimed(s: &Server) -> Client {
+    let mut nv = s.client("editor", "nv").await;
+    nv.ok("subscribe", json!({"agent": AGENT})).await;
+    nv.ok("editor.claim", json!({"agent": AGENT})).await;
+    nv
+}
+
+#[tokio::test]
+async fn draft_newer_than_the_box_wins_on_a_person_pressed_editor_key() {
+    let s = fast(&[]);
+    let _d = Driver::start(&s, &[AGENT]).await;
+    let mut nv = claimed(&s).await;
+    // The box was synced once (its text became the draft, rev 1) ...
+    let f = prompt_file(&s, "box", "box text");
+    let (_ec, r) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(result(&r), &json!({"opened": true}));
+    assert_eq!(nv.next_event("editor.open").await["data"]["rev"], 1);
+    // ... then a person edits the draft on the page.
+    let mut page = s.client("ui", "page").await;
+    page.ok(
+        "draft.put",
+        json!({"agent": AGENT, "text": "page edit", "base": 1}),
+    )
+    .await;
+    // The box still holds the older text; the person presses the editor key.
+    let (_ec, r) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(result(&r), &json!({"opened": true}));
+    let ev = nv.next_event("editor.open").await;
+    assert_eq!(ev["data"]["text"], "page edit");
+    assert_eq!(ev["data"]["rev"], 2);
+    let d = page.ok("draft.get", json!({"agent": AGENT})).await;
+    assert_eq!(
+        (d["text"].as_str(), d["rev"].as_u64()),
+        (Some("page edit"), Some(2))
+    );
+    let h = page.ok("history.list", json!({"agent": AGENT})).await;
+    assert_eq!(h["entries"][0]["text"], "box text");
+    assert_eq!(h["entries"][0]["reason"], "replaced");
+    // The file is left alone; a second press keeps the draft too.
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "box text");
+    let (_ec, _) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(
+        nv.next_event("editor.open").await["data"]["text"],
+        "page edit"
+    );
+}
+
+#[tokio::test]
+async fn synced_box_wins_over_an_unchanged_draft() {
+    let (s, _d, _u) = setup(&[]).await;
+    let mut nv = claimed(&s).await;
+    let mut page = s.client("ui", "page").await;
+    page.ok(
+        "draft.put",
+        json!({"agent": AGENT, "text": "page edit", "base": 0}),
+    )
+    .await;
+    // A read of the box (editor path) syncs it: box text becomes the draft.
+    let f = prompt_file(&s, "box", "box v1");
+    let rid = page.send_req("agent.read", json!({"agent": AGENT})).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (_ec, r) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(result(&r), &json!({"read": true}));
+    let _ = page.res(rid).await;
+    let d = page.ok("draft.get", json!({"agent": AGENT})).await;
+    assert_eq!(
+        (d["text"].as_str(), d["rev"].as_u64()),
+        (Some("box v1"), Some(2))
+    );
+    // The person types more in the box and presses the key: the box wins.
+    std::fs::write(&f, "box v2").unwrap();
+    let (_ec, r) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(result(&r), &json!({"opened": true}));
+    let ev = nv.next_event("editor.open").await;
+    assert_eq!(ev["data"]["text"], "box v2");
+    let d = page.ok("draft.get", json!({"agent": AGENT})).await;
+    assert_eq!(d["text"], "box v2");
+}
+
+#[tokio::test]
+async fn equal_box_and_draft_is_a_no_op() {
+    let s = fast(&[]);
+    let _d = Driver::start(&s, &[AGENT]).await;
+    let mut nv = claimed(&s).await;
+    let mut page = s.client("ui", "page").await;
+    page.ok(
+        "draft.put",
+        json!({"agent": AGENT, "text": "same", "base": 0}),
+    )
+    .await;
+    let f = prompt_file(&s, "box", "same");
+    let (_ec, r) = editor_call(&s, AGENT, &f).await;
+    assert_eq!(result(&r), &json!({"opened": true}));
+    let ev = nv.next_event("editor.open").await;
+    assert_eq!(
+        (ev["data"]["text"].as_str(), ev["data"]["rev"].as_u64()),
+        (Some("same"), Some(1))
+    );
+    let h = page.ok("history.list", json!({"agent": AGENT})).await;
+    assert!(h["entries"].as_array().unwrap().is_empty());
+}

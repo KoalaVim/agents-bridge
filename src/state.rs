@@ -4,11 +4,13 @@
 //! Sending on a session's unbounded outbox is not I/O, so events are queued
 //! while the lock is held.
 
+use crate::blog;
 use crate::config::Config;
 use crate::drafts::{merge, Draft};
 use crate::drivers::{ClientDriver, DriverRoute, PressKey};
 use crate::exchange::{self, Lane};
 use crate::keys::AgentKey;
+use crate::log::{digest, Level};
 use crate::proto::{Adapter, AgentOp, BridgeError, ErrorCode, OpResult, OpsMap, Outgoing};
 use crate::session::{Session, SessionId};
 use serde_json::{json, Value};
@@ -22,6 +24,10 @@ pub struct AgentEntry {
     pub draft: Draft,
     /// The agent has called the editor command at least once (used by `editor-path`).
     pub editor_seen: bool,
+    /// The draft revision at which the prompt box was last known to be at
+    /// least as new as the draft (SPEC.md 10.3 case 3). `None` means never
+    /// (and after a restart); it counts as revision 0.
+    pub box_rev: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +53,8 @@ pub struct State {
     pub lanes: HashMap<String, Lane>,
     /// Generation counter for lane jobs.
     pub next_gen: u64,
+    /// Canonical key -> when its last round trip expired (log only).
+    pub expired_at: HashMap<String, Instant>,
     next_session: u64,
     next_driver_seq: u64,
     persist: Arc<Notify>,
@@ -63,6 +71,7 @@ impl State {
             drivers: Vec::new(),
             lanes: HashMap::new(),
             next_gen: 0,
+            expired_at: HashMap::new(),
             next_session: 0,
             next_driver_seq: 0,
             persist,
@@ -74,9 +83,11 @@ impl State {
         self.persist.notify_one();
     }
 
+    /// `s<pid>-<n>`: the pid keeps ids unique across bridge restarts, so logs
+    /// of two lifetimes can be told apart (SPEC.md 8.2).
     pub fn next_session_id(&mut self) -> SessionId {
         self.next_session += 1;
-        format!("s{}", self.next_session)
+        format!("s{}-{}", std::process::id(), self.next_session)
     }
 
     pub fn next_driver_seq(&mut self) -> u64 {
@@ -126,7 +137,14 @@ impl State {
             .or_insert_with(|| AgentEntry {
                 draft: Draft::new(now),
                 editor_seen: false,
+                box_rev: None,
             })
+    }
+
+    /// Record that the prompt box is now at least as new as the draft.
+    pub fn mark_synced(&mut self, canonical: &str, now: u64) {
+        let e = self.entry(canonical, now);
+        e.box_rev = Some(e.draft.rev);
     }
 
     /// The `ops` map for an agent (SPEC.md 9.1/9.2). Plugin first; then the
@@ -162,8 +180,14 @@ impl State {
             let b = self.agents.remove(host);
             let editor_seen = a.editor_seen || b.as_ref().is_some_and(|b| b.editor_seen);
             let draft = merge(a.draft, b.map(|b| b.draft), now);
-            self.agents
-                .insert(host.to_owned(), AgentEntry { draft, editor_seen });
+            self.agents.insert(
+                host.to_owned(),
+                AgentEntry {
+                    draft,
+                    editor_seen,
+                    box_rev: None,
+                },
+            );
         }
         if let Some(c) = self.claims.remove(session_key) {
             self.claims.entry(host.to_owned()).or_insert(c);
@@ -197,6 +221,14 @@ impl State {
             Some(e) => (e.draft.text.clone(), e.draft.rev),
             None => (String::new(), 0),
         };
+        blog!(
+            Level::Debug,
+            "draft.changed",
+            agent = canonical,
+            rev = rev,
+            by = by.unwrap_or("-"),
+            text = digest(&text)
+        );
         let mut data = json!({"text": text, "rev": rev, "ops": self.ops(canonical).to_json()});
         if let Some(by) = by {
             data["by"] = json!(by);
@@ -279,6 +311,8 @@ pub struct Bridge {
     pub activity: Activity,
     /// HTTP sessions by client id (see `http_session`).
     pub http: crate::http_session::Registry,
+    /// When the server started (for the `serve.stop` uptime).
+    pub started: Instant,
 }
 
 impl Bridge {
@@ -293,6 +327,7 @@ impl Bridge {
             token: crate::discovery::new_token(),
             activity: Activity::new(),
             http: Default::default(),
+            started: Instant::now(),
         })
     }
 
@@ -303,6 +338,17 @@ impl Bridge {
     pub fn close_session(self: &Arc<Self>, id: &str) {
         let starts = {
             let mut st = self.lock();
+            if let Some(s) = st.sessions.get(id) {
+                blog!(
+                    Level::Info,
+                    "session.close",
+                    session = id,
+                    transport = s.transport,
+                    role = s.role.map_or("-", |r| r.as_str()),
+                    name = &s.name,
+                    open_ms = s.opened.elapsed().as_millis()
+                );
+            }
             st.close_session(id);
             exchange::confirm_session(&mut st, id)
         };
@@ -314,25 +360,85 @@ impl Bridge {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn request_shutdown(&self) {
-        let _ = self.shutdown.send(true);
+    /// Start the shutdown sequence. Only the first call is logged, with its
+    /// reason.
+    pub fn request_shutdown(&self, reason: &str) {
+        let first = self
+            .shutdown
+            .send_if_modified(|v| !std::mem::replace(v, true));
+        if first {
+            blog!(Level::Info, "serve.stopping", reason = reason);
+        }
     }
 
     /// Send a daemon-to-client request to `session` and wait for its reply
     /// (SPEC.md 8.8): a timeout, a closed session or a dropped waiter fail
     /// with `unavailable`; an error reply keeps its code.
     pub async fn call_client(&self, session: &str, op: &str, args: Value) -> OpResult {
+        let agent = args
+            .get("agent")
+            .and_then(Value::as_str)
+            .unwrap_or("-")
+            .to_owned();
+        let started = Instant::now();
         let (id, rx) = {
             let mut st = self.lock();
             let Some(s) = st.sessions.get_mut(session) else {
+                blog!(
+                    Level::Info,
+                    "dreq.gone",
+                    op = op,
+                    agent = &agent,
+                    target = session
+                );
                 return Err(BridgeError::unavailable("client gone"));
             };
             s.start_request(op, args)
         };
+        blog!(
+            Level::Info,
+            "dreq.sent",
+            id = &id,
+            op = op,
+            agent = &agent,
+            target = session
+        );
         match tokio::time::timeout(self.config.reply_timeout, rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(BridgeError::unavailable("client gone")),
+            Ok(Ok(r)) => {
+                blog!(
+                    Level::Info,
+                    "dreq.answered",
+                    id = &id,
+                    op = op,
+                    agent = &agent,
+                    target = session,
+                    ms = started.elapsed().as_millis(),
+                    result = r.as_ref().map_or_else(|e| e.code.as_str(), |_| "ok")
+                );
+                r
+            }
+            Ok(Err(_)) => {
+                blog!(
+                    Level::Info,
+                    "dreq.dropped",
+                    id = &id,
+                    op = op,
+                    agent = &agent,
+                    target = session,
+                    ms = started.elapsed().as_millis()
+                );
+                Err(BridgeError::unavailable("client gone"))
+            }
             Err(_) => {
+                blog!(
+                    Level::Info,
+                    "dreq.timeout",
+                    id = &id,
+                    op = op,
+                    agent = &agent,
+                    target = session,
+                    ms = started.elapsed().as_millis()
+                );
                 if let Some(s) = self.lock().sessions.get_mut(session) {
                     s.pending.remove(&id);
                 }
@@ -343,15 +449,44 @@ impl Bridge {
 
     /// Press `key` for `canonical` through its driver. The driver is chosen
     /// under the lock; the lock is released before the press.
-    pub async fn press(&self, canonical: &str, key: PressKey) -> Result<(), BridgeError> {
+    /// Returns the path used: `client`, `herdr-app` or `hc`.
+    pub async fn press(&self, canonical: &str, key: PressKey) -> Result<&'static str, BridgeError> {
         let route = self.lock().driver_for(canonical);
         let Some(route) = route else {
+            blog!(
+                Level::Info,
+                "press.no_driver",
+                agent = canonical,
+                key = key.as_str()
+            );
             return Err(BridgeError::new(
                 ErrorCode::NoDriver,
                 format!("no driver reaches {canonical}"),
             ));
         };
-        crate::drivers::press(self, canonical, &route, key).await
+        let via = match &route {
+            DriverRoute::Client(s) => format!("client:{s}"),
+            DriverRoute::HerdrApp { .. } => "herdr-app".to_owned(),
+        };
+        blog!(
+            Level::Info,
+            "press.request",
+            agent = canonical,
+            key = key.as_str(),
+            driver = &via
+        );
+        let started = Instant::now();
+        let r = crate::drivers::press(self, canonical, &route, key).await;
+        blog!(
+            Level::Info,
+            "press.return",
+            agent = canonical,
+            key = key.as_str(),
+            ms = started.elapsed().as_millis(),
+            path = r.as_ref().copied().unwrap_or("-"),
+            result = r.as_ref().map_or_else(|e| e.code.as_str(), |_| "ok")
+        );
+        r
     }
 
     /// Route a client's reply to the waiting daemon request, if any.
@@ -366,5 +501,18 @@ impl Bridge {
         if let Some(tx) = tx {
             let _ = tx.send(result);
         }
+    }
+}
+
+#[cfg(test)]
+mod session_id_tests {
+    use super::*;
+
+    #[test]
+    fn session_ids_carry_the_pid() {
+        let mut st = State::new(HashMap::new(), Arc::new(Notify::new()));
+        let pid = std::process::id();
+        assert_eq!(st.next_session_id(), format!("s{pid}-1"));
+        assert_eq!(st.next_session_id(), format!("s{pid}-2"));
     }
 }

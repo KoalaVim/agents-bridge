@@ -141,7 +141,7 @@ pub async fn press(
     id: &str,
     scope: Option<&str>,
     key: PressKey,
-) -> Result<(), BridgeError> {
+) -> Result<&'static str, BridgeError> {
     let herdr_app = resolve(Cli::HerdrApp, config);
     let hc = resolve(Cli::Hc, config);
     press_with(
@@ -190,7 +190,7 @@ pub async fn press_with(
     scope: Option<&str>,
     key: PressKey,
     timeout: Duration,
-) -> Result<(), BridgeError> {
+) -> Result<&'static str, BridgeError> {
     let (dash, plus) = match key {
         PressKey::Editor => ("ctrl-g", "ctrl+g"),
         PressKey::Enter => ("enter", "enter"),
@@ -199,13 +199,13 @@ pub async fn press_with(
         let json = serde_json::json!({"terminal": id, "keys": dash}).to_string();
         let args = ["do".to_owned(), "terminal.send_key".to_owned(), json];
         if run(p, &args, scope, timeout).await {
-            return Ok(());
+            return Ok("herdr-app");
         }
     }
     if let Some(p) = hc {
         let args = ["keys".to_owned(), id.to_owned(), plus.to_owned()];
         if run(p, &args, scope, timeout).await {
-            return Ok(());
+            return Ok("hc");
         }
     }
     Err(BridgeError::unavailable(

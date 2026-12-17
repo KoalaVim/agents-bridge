@@ -1,7 +1,9 @@
 //! Client-to-daemon op dispatch (SPEC.md 8.5) and the `hello` handshake.
 
 use crate::agent_ops::{self, OpFuture};
+use crate::blog;
 use crate::keys::AgentKey;
+use crate::log::Level;
 use crate::now_ms;
 use crate::proto::{
     BridgeError, ErrorCode, OpResult, Outgoing, Role, PROTOCOL_MAJOR, PROTOCOL_MINOR,
@@ -10,6 +12,7 @@ use crate::session::SessionId;
 use crate::state::{Bridge, State};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Instant;
 use subtle::ConstantTimeEq;
 
 /// A failed `hello`. `close` means the transport must close the connection
@@ -24,6 +27,20 @@ pub struct HelloError {
 /// Checks in order: token, major version, role. A repeated `hello` on a
 /// ready session simply re-runs and may change role and name.
 pub fn hello(bridge: &Bridge, session: &SessionId, args: &Value) -> Result<Value, HelloError> {
+    let r = hello_inner(bridge, session, args);
+    if let Err(e) = &r {
+        blog!(
+            Level::Info,
+            "hello.rejected",
+            session = session,
+            code = e.error.code.as_str(),
+            reason = &e.error.message
+        );
+    }
+    r
+}
+
+fn hello_inner(bridge: &Bridge, session: &SessionId, args: &Value) -> Result<Value, HelloError> {
     let fail = |error: BridgeError, close: bool| HelloError { error, close };
 
     let token_ok = args
@@ -82,6 +99,15 @@ pub fn hello(bridge: &Bridge, session: &SessionId, args: &Value) -> Result<Value
     };
     s.role = Some(role);
     s.name = name.unwrap_or_else(|| s.id.clone());
+    blog!(
+        Level::Info,
+        "hello",
+        session = &s.id,
+        role = role.as_str(),
+        name = &s.name,
+        transport = s.transport,
+        client = s.client.as_deref().unwrap_or("-")
+    );
     Ok(json!({
         "version": {"major": PROTOCOL_MAJOR, "minor": PROTOCOL_MINOR},
         "session": s.id,
@@ -131,6 +157,43 @@ fn text_rev(st: &State, canonical: &str) -> Value {
 /// then spawns the returned future keeps a connection's requests ordered.
 /// Every transport must do exactly that.
 pub fn dispatch(bridge: &Arc<Bridge>, session: &SessionId, op: &str, args: Value) -> OpFuture {
+    let started = Instant::now();
+    let agent = args
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("-")
+        .to_owned();
+    let fut = dispatch_op(bridge, session, op, args);
+    let (session, op) = (session.clone(), op.to_owned());
+    Box::pin(async move {
+        let r = fut.await;
+        let ms = started.elapsed().as_millis();
+        match &r {
+            Ok(_) => blog!(
+                Level::Debug,
+                "req",
+                session = &session,
+                op = &op,
+                agent = &agent,
+                ms = ms,
+                result = "ok"
+            ),
+            Err(e) => blog!(
+                Level::Info,
+                "req.failed",
+                session = &session,
+                op = &op,
+                agent = &agent,
+                ms = ms,
+                code = e.code.as_str(),
+                reason = &e.message
+            ),
+        }
+        r
+    })
+}
+
+fn dispatch_op(bridge: &Arc<Bridge>, session: &SessionId, op: &str, args: Value) -> OpFuture {
     let now = |r: OpResult| -> OpFuture { Box::pin(std::future::ready(r)) };
     let r = match op {
         // The connection layer requests the actual shutdown after queueing
@@ -283,6 +346,16 @@ fn editor_claim(bridge: &Bridge, session: &str, args: &Value) -> OpResult {
     let mut st = bridge.lock();
     let (_, canonical) = agent_entry(&mut st, args)?;
     let prev = st.claims.insert(canonical.clone(), session.to_owned());
+    blog!(
+        Level::Info,
+        "editor.claim",
+        agent = &canonical,
+        by = name_of(&st, session).unwrap_or_default(),
+        previous = prev
+            .as_ref()
+            .and_then(|p| name_of(&st, p))
+            .unwrap_or_else(|| "-".into())
+    );
     if let Some(prev) = prev.filter(|p| p != session) {
         if let Some(s) = st.sessions.get(&prev) {
             s.send(Outgoing::evt("editor.released", &canonical, json!({})));
@@ -298,5 +371,12 @@ fn editor_release(bridge: &Bridge, session: &str, args: &Value) -> OpResult {
     if held {
         st.claims.remove(&canonical);
     }
+    blog!(
+        Level::Info,
+        "editor.release",
+        agent = &canonical,
+        by = name_of(&st, session).unwrap_or_default(),
+        held = held
+    );
     Ok(json!({"released": held}))
 }

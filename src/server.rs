@@ -1,6 +1,8 @@
 //! Listener, first-byte sniff, idle timer, shutdown (SPEC.md 4.5, 7.1).
 
+use crate::blog;
 use crate::config::Config;
+use crate::log::{self, Level};
 use crate::state::Bridge;
 use crate::{discovery, http, jsonl, lock, paths, persist};
 use std::io;
@@ -26,8 +28,18 @@ pub struct Running {
 /// handlers; see [`run`].
 pub async fn start(config: Config) -> io::Result<Option<Running>> {
     paths::ensure_dir(&config.dir)?;
+    log::init(&config.dir);
+    let (ppid, pcmd) = log::launcher();
     // Lock before bind: a second instance must not touch bridge.json.
     let Some(lock) = lock::try_acquire(&config.dir)? else {
+        blog!(
+            Level::Info,
+            "serve.skipped",
+            reason = "another server holds the lock",
+            pid = std::process::id(),
+            launcher_pid = ppid.map_or("-".to_owned(), |p| p.to_string()),
+            launcher_cmd = pcmd.as_deref().unwrap_or("-")
+        );
         return Ok(None);
     };
     let agents = persist::load(&config.dir, crate::now_ms(), config.prune_age);
@@ -35,11 +47,25 @@ pub async fn start(config: Config) -> io::Result<Option<Running>> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
     let writer = persist::spawn_writer(bridge.clone());
+    // Settings are read once, here (SPEC.md 4.7); a bad file never stops us.
+    let settings = crate::config::load_editor_pane(&bridge.config.dir);
+    for w in &settings.warnings {
+        blog!(Level::Warn, "config.invalid", problem = w);
+    }
     // bridge.json only after bind.
-    discovery::write(
-        &bridge.config.dir,
-        &discovery::current(addr.port(), bridge.token.clone()),
-    )?;
+    let mut disc = discovery::current(addr.port(), bridge.token.clone());
+    disc.editor_pane = settings.pane;
+    discovery::write(&bridge.config.dir, &disc)?;
+    blog!(
+        Level::Info,
+        "serve.start",
+        pid = std::process::id(),
+        port = addr.port(),
+        version = env!("CARGO_PKG_VERSION"),
+        dir = config_dir_display(&bridge),
+        launcher_pid = ppid.map_or("-".to_owned(), |p| p.to_string()),
+        launcher_cmd = pcmd.as_deref().unwrap_or("-")
+    );
     let token = bridge.token.clone();
     let b = bridge.clone();
     let join = tokio::spawn(async move {
@@ -56,6 +82,10 @@ pub async fn start(config: Config) -> io::Result<Option<Running>> {
     }))
 }
 
+fn config_dir_display(bridge: &Bridge) -> String {
+    bridge.config.dir.display().to_string()
+}
+
 /// Run the server until it shuts down: on idle, the `shutdown` op, or
 /// SIGINT/SIGTERM/SIGHUP. Returns Ok immediately when another instance is
 /// already running.
@@ -69,8 +99,8 @@ pub async fn run(config: Config) -> io::Result<()> {
     };
     let b = r.bridge.clone();
     tokio::spawn(async move {
-        wait_for_signal().await;
-        b.request_shutdown();
+        let sig = wait_for_signal().await;
+        b.request_shutdown(&format!("signal {sig}"));
     });
     let _ = r.join.await;
     #[cfg(windows)]
@@ -79,7 +109,7 @@ pub async fn run(config: Config) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-async fn wait_for_signal() {
+async fn wait_for_signal() -> &'static str {
     use tokio::signal::unix::{signal, SignalKind};
     let (Ok(mut a), Ok(mut b), Ok(mut c)) = (
         signal(SignalKind::interrupt()),
@@ -88,17 +118,19 @@ async fn wait_for_signal() {
     ) else {
         return std::future::pending().await;
     };
-    tokio::select! { _ = a.recv() => {}, _ = b.recv() => {}, _ = c.recv() => {} }
+    tokio::select! { _ = a.recv() => "SIGINT", _ = b.recv() => "SIGTERM", _ = c.recv() => "SIGHUP" }
 }
 
 #[cfg(windows)]
-async fn wait_for_signal() {
+async fn wait_for_signal() -> &'static str {
     win_signal::wait().await;
+    "console-event"
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn wait_for_signal() {
+async fn wait_for_signal() -> &'static str {
     let _ = tokio::signal::ctrl_c().await;
+    "ctrl-c"
 }
 
 /// Windows console control handling. The handler runs on a system thread and
@@ -167,6 +199,7 @@ mod win_signal {
 async fn accept_loop(bridge: Arc<Bridge>, listener: TcpListener) {
     let mut shutdown = bridge.shutdown.subscribe();
     let mut conns = JoinSet::new();
+    let mut reason = "listener ended";
     loop {
         let idle_at =
             tokio::time::Instant::from_std(bridge.activity.last() + bridge.config.idle_exit);
@@ -188,6 +221,7 @@ async fn accept_loop(bridge: Arc<Bridge>, listener: TcpListener) {
                     // Open sessions keep the server up; idle time restarts.
                     bridge.activity.touch();
                 } else if bridge.activity.last().elapsed() >= bridge.config.idle_exit {
+                    reason = "idle timeout";
                     break;
                 }
             }
@@ -195,7 +229,7 @@ async fn accept_loop(bridge: Arc<Bridge>, listener: TcpListener) {
     }
     // Stop accepting, then let connections close their sessions and sockets.
     drop(listener);
-    bridge.request_shutdown();
+    bridge.request_shutdown(reason);
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         while conns.join_next().await.is_some() {}
     })
@@ -211,6 +245,12 @@ async fn shutdown_sequence(bridge: &Arc<Bridge>, writer: persist::PersistWriter)
     }
     writer.shutdown().await;
     discovery::remove_if_ours(&bridge.config.dir, std::process::id());
+    blog!(
+        Level::Info,
+        "serve.stop",
+        pid = std::process::id(),
+        uptime_ms = bridge.started.elapsed().as_millis()
+    );
 }
 
 /// Sniff the first non-whitespace byte and pick the transport.

@@ -1,7 +1,9 @@
 //! Client drivers: `driver.register` and `driver.press` (SPEC.md 8.5, 8.8).
 
 use super::{ClientDriver, PressKey};
+use crate::blog;
 use crate::keys::AgentKey;
+use crate::log::Level;
 use crate::now_ms;
 use crate::proto::{BridgeError, OpResult};
 use crate::state::Bridge;
@@ -45,6 +47,13 @@ pub fn register(bridge: &Bridge, session: &str, args: &Value) -> OpResult {
     if !st.sessions.contains_key(session) {
         return Err(BridgeError::unavailable("session closed"));
     }
+    blog!(
+        Level::Info,
+        "driver.register",
+        session = session,
+        name = crate::ops::name_of(&st, session).unwrap_or_default(),
+        agents = keys.join(",")
+    );
     let mut affected: BTreeSet<String> = BTreeSet::new();
     for d in st.drivers.iter().filter(|d| d.session == session) {
         affected.extend(d.keys.iter().map(|k| st.resolve(k)));

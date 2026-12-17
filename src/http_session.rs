@@ -7,6 +7,8 @@
 //! neither is held across `.await`. Sessions are closed only through
 //! `Bridge::close_session`.
 
+use crate::blog;
+use crate::log::Level;
 use crate::session::{Session, SessionId};
 use crate::state::Bridge;
 use bytes::Bytes;
@@ -44,9 +46,19 @@ impl Registry {
         let sid = {
             let mut st = bridge.lock();
             let id = st.next_session_id();
-            st.sessions.insert(id.clone(), Session::new(id.clone(), tx));
+            st.sessions.insert(
+                id.clone(),
+                Session::new(id.clone(), tx).with_transport("http", Some(client.to_owned())),
+            );
             id
         };
+        blog!(
+            Level::Info,
+            "session.open",
+            session = &sid,
+            transport = "http",
+            client = client
+        );
         let s = Arc::new(HttpSession {
             client: client.to_owned(),
             sid,

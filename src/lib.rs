@@ -15,6 +15,7 @@ pub mod http_session;
 pub mod jsonl;
 pub mod keys;
 pub mod lock;
+pub mod log;
 pub mod ops;
 pub mod paths;
 pub mod persist;

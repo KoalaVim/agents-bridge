@@ -117,6 +117,35 @@ find the server:
 The token is new on every start. `bridge.json` exists only while a server is
 running.
 
+The server also writes `bridge.log` in the state dir (one line per event, UTC
+timestamps with milliseconds; at about 1 MiB it rotates to `bridge.log.1`). It
+shows who started the server (the launcher's pid and command line), each
+`hello`, failed requests and the steps of every editor round trip. Set
+`AGENTS_BRIDGE_LOG=off|error|warn|info|debug` (default `info`) for the level; `debug`
+adds every request and draft change. Tokens and draft texts are never logged.
+
+### Prompt editor pane layout
+
+An editor client that opens the prompt in a pane beside the agent (for example
+KoalaVim's `kv --edit-prompt`) reads where to split from `bridge.json`'s
+`editor_pane`. To change it, write `config.json` in the state dir:
+
+```json
+{"editor_pane": {"direction": "down", "size": 0.35}}
+```
+
+`direction` is `"right"` (default) or `"down"`; `size` is the editor's share of
+the agent's pane, above 0 and below 1 (default `0.5`). The file is read when
+the server starts, so apply a change with `agents-bridge stop`; the next client
+starts the server again. A bad value falls back to its default and logs a
+warning in `bridge.log`. `agents-bridge config` prints the values a server
+started now would use and the file they come from (or `defaults`).
+
+After a Ctrl-G press the bridge waits 15 s for the agent to run the editor
+command (some agents are that slow on their first press). Set
+`AGENTS_BRIDGE_ROUND_TRIP_MS` (milliseconds) before the server starts to change
+it. Session ids look like `s<pid>-<n>`, so they differ between server runs.
+
 ## Protocol quick start (plugin client)
 
 Messages are one JSON object per line, in both directions. Requests are

@@ -4,7 +4,9 @@
 //! session's outbox. After `hello`, each request runs in its own task so a
 //! slow op never blocks later replies.
 
+use crate::blog;
 use crate::config::MAX_LINE;
+use crate::log::Level;
 use crate::ops;
 use crate::proto::{parse_incoming, BridgeError, Incoming, Outgoing};
 use crate::session::{Session, SessionId};
@@ -22,6 +24,9 @@ const DRAIN: Duration = Duration::from_secs(1);
 /// Serve one JSON-lines connection. `initial` holds bytes already read while
 /// sniffing the first byte. Returns when the connection is closed.
 pub async fn serve(bridge: Arc<Bridge>, stream: TcpStream, initial: Vec<u8>) {
+    let peer = stream
+        .peer_addr()
+        .map_or_else(|_| "-".to_owned(), |a| a.to_string());
     let (mut rd, mut wr) = stream.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let sid: SessionId = {
@@ -30,6 +35,13 @@ pub async fn serve(bridge: Arc<Bridge>, stream: TcpStream, initial: Vec<u8>) {
         st.sessions.insert(id.clone(), Session::new(id.clone(), tx));
         id
     };
+    blog!(
+        Level::Info,
+        "session.open",
+        session = &sid,
+        transport = "jsonl",
+        peer = &peer
+    );
 
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
@@ -140,7 +152,8 @@ fn handle_line(bridge: &Arc<Bridge>, sid: &SessionId, line: &[u8], ready: &mut b
                 }
                 // Reply queued first; connections drain their outbox on shutdown.
                 if op == "shutdown" && ok {
-                    bridge.request_shutdown();
+                    let by = ops::name_of(&bridge.lock(), &sid).unwrap_or_default();
+                    bridge.request_shutdown(&format!("shutdown op by {by}"));
                 }
             });
             true

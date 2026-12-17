@@ -55,6 +55,7 @@ One executable with these modes:
 | `agents-bridge editor <file>` | Editor command (section 10). `agents-bridge editor` is what goes in `$EDITOR` (10.6). |
 | `agents-bridge status` | Print the discovery info and whether the server answers. Exits 0 if it does, 1 if not. |
 | `agents-bridge stop` | Ask the running server to exit (`shutdown` op). |
+| `agents-bridge config` | Print the editor pane settings a server started now would use, and where they come from (4.7). Never starts or contacts the server; exits 0. |
 
 - **Extra arguments.** Agents may pass more than a file, for example
   `+<line> <file>`. The editor mode MUST treat the **last** argument as the
@@ -100,14 +101,31 @@ Permissions:
 | `bridge.lock` | Single-instance lock, an exclusive OS file lock held for the server's life. |
 | `bridge.json` | Discovery (4.3). |
 | `drafts.json` | Persisted drafts (6.6). |
-| `bridge.log` | Optional log. |
+| `config.json` | Optional settings written by the person, never by the server (4.7). |
+| `bridge.log` | Debug log (4.2.1). `bridge.log.1` is the previous one. |
+
+#### 4.2.1 Logging
+
+The server appends one line per event to `bridge.log`, created `0600` like the
+other files. The line is `<RFC 3339 UTC time with milliseconds> <LEVEL> <event>
+<key>=<value>...`; a value with spaces, quotes or `=` is double-quoted. At about
+1 MiB the file is renamed to `bridge.log.1` (replacing the old one) and a new
+file starts, so two files at most are kept. `AGENTS_BRIDGE_LOG` sets the level:
+`off`, `error`, `warn`, `info` (default) or `debug`. Warn covers invalid
+settings (4.7). Info covers the server's start
+(with the launcher's pid and command line) and stop (with the reason), sessions,
+`hello`, registrations, failed requests, daemon-to-client requests and the
+editor round trip. Debug adds every request and every draft change. The token
+and draft texts are never logged; a text appears only as its length and a short
+hash.
 
 ### 4.3 Discovery file `bridge.json`
 
 ```json
 { "pid": 1234, "port": 51234, "token": "<43 chars base64url>",
   "version": "0.1.0", "protocol": { "major": 1, "minor": 0 },
-  "editor": "/abs/path/to/agents-bridge editor" }
+  "editor": "/abs/path/to/agents-bridge editor",
+  "editor_pane": { "direction": "right", "size": 0.5 } }
 ```
 
 - **When it is written:** atomically (temp file then rename, mode 0600), and
@@ -119,6 +137,9 @@ Permissions:
 - **`editor`:** the `$EDITOR` value for this install (10.6): the server
   binary's absolute path, double-quoted if it contains whitespace, followed
   by ` editor`.
+- **`editor_pane`:** the prompt editor pane layout in effect (4.7), always
+  present. A reader that finds it missing (a file from an older server) MUST
+  treat it as `right` and `0.5`. Clients that do not know the field ignore it.
 
 ### 4.4 Starting and finding the server
 
@@ -160,6 +181,38 @@ close event:
   and pending round trips do not survive.
 - Clients MUST, on reconnect: re-read `bridge.json` (the port and token
   change), say `hello` again, register again, claim again and subscribe again.
+
+### 4.7 Editor pane settings: `config.json`
+
+An optional `config.json` in the state dir sets the layout of the pane a
+prompt editor client opens beside an agent's pane. The bridge only publishes
+the values (4.3); the editor client splits the pane, through its host, with
+them.
+
+```json
+{ "editor_pane": { "direction": "down", "size": 0.35 } }
+```
+
+| Field | Values | Default |
+|---|---|---|
+| `editor_pane.direction` | `"right"` or `"down"`: the side of the agent's pane the editor opens on | `"right"` |
+| `editor_pane.size` | a number greater than 0 and less than 1: the editor's share of the agent's pane | `0.5` |
+
+- **Read once, at server start.** A change takes effect on the next start
+  (`agents-bridge stop`, then any client starts the server again).
+- **Missing file or field:** the default, silently.
+- **Never stops the server.** A file that is unreadable, is not JSON, is not
+  an object, or whose `editor_pane` is not an object is ignored as a whole;
+  an invalid field (a `direction` other than the two values, a `size` that is
+  not a number in the open interval (0, 1)) takes its default while valid
+  fields are kept. Each problem is one `WARN config.invalid` line in
+  `bridge.log` naming the file and the field. Unknown keys are ignored.
+- **Published** as `bridge.json`'s `editor_pane` (4.3): the values in effect,
+  after defaults.
+- **`agents-bridge config`** applies the same rules to the file and prints
+  `direction <d>`, `size <n>` and `source <path of config.json | defaults>`,
+  one per line, on stdout; warnings go to stderr. It does not start the server
+  or need one running, and exits 0.
 
 ## 5. Agent keys
 
@@ -399,7 +452,9 @@ The checks, in this order:
 
 Any other op before a successful `hello` fails with `bad_request`.
 
-The result is `{ "version": {major, minor}, "session": "<session id>" }`.
+The result is `{ "version": {major, minor}, "session": "<session id>" }`. A
+session id is `s<pid>-<n>` (the server's process id and a per-run counter), so
+ids are unique across server restarts.
 
 `name` labels this client in `by` fields and in claim lists. It defaults to
 the session id.
@@ -591,8 +646,11 @@ Per canonical agent:
   before it ends. At that moment:
   - if the job asks for a press, the bridge has a driver press `editor`. A
     failed press is ignored; the round trip expires;
-  - its timeout of **2 s** starts when the press attempt returns (at once if
+  - its timeout of **15 s** starts when the press attempt returns (at once if
     there is no press), so a slow driver does not eat into the agent's time.
+    The agent may run the editor command late (about 11-19 s after the first
+    press once it starts), and a late call that finds the job already expired
+    is case 3. `AGENTS_BRIDGE_ROUND_TRIP_MS` sets the timeout in milliseconds.
 - On timeout:
   - a deliver job's text goes to history as `expired`, and
     `expired {text}` is emitted;
@@ -633,8 +691,36 @@ First, mark the agent "editor seen". If this is the first time, emit
      because the client could never hand the text back.
    - Otherwise read the file:
      - read fails: answer `fallback`;
-     - otherwise the text becomes the draft, `editor.open {text, rev}` is
-       routed per 8.7, and the answer is `opened`.
+     - otherwise decide who wins (10.3.1), `editor.open {text, rev}` is
+       routed per 8.7 with the resulting draft, and the answer is `opened`.
+
+#### 10.3.1 Draft or box (case 3)
+
+The bridge keeps, per agent, `box_rev`: the draft revision at which the prompt
+box was last known to be at least as new as the draft. It is set to the draft's
+current `rev` after: an editor-path read captured (10.3 case 2) or a plugin
+`read`; a delivery confirmed (case 1.4) or a plugin `fill`, `submit` or `steer`
+applied; a case 3 call where the box won. It is memory only: after a restart it
+is unset, which counts as 0.
+
+The **draft wins** when all of these hold:
+
+- `box_rev < draft.rev`: the draft changed since (a client `draft.put`,
+  `history.restore`, or a merge on linking; bridge writes above never leave
+  the draft newer);
+- the draft is not blank;
+- the box text differs from the draft.
+
+Then the draft is not modified (no `rev` change, no `draft.changed`), the box
+text goes to history as `replaced` (so it can be restored), the file is left
+as it is, and `editor.open` carries the draft's text. `box_rev` is unchanged:
+until a delivery reaches the box, the next press picks the draft again.
+
+Otherwise the **box wins**: the file text becomes the draft (6.3, no bump when
+equal) and `box_rev = draft.rev`. Equal texts are therefore a no-op.
+
+`bridge.log` records the outcome in `editor.open` as `case=3-draft-newer` or
+`case=3-box-wins`.
 
 ### 10.4 Editor command (client side)
 
@@ -753,7 +839,7 @@ Finding the CLIs:
 
 | Constant | Value |
 |---|---|
-| Round trip timeout (from the press returning) | 2 s |
+| Round trip timeout (from the press returning; `AGENTS_BRIDGE_ROUND_TRIP_MS`) | 15 s |
 | Deliver-to-Enter delay (from the editor command closing) | 150 ms |
 | Delivery confirmation guard | 2 s |
 | Daemon-to-client reply timeout | 10 s |

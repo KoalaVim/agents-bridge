@@ -50,9 +50,11 @@ pub async fn press(
     canonical: &str,
     route: &DriverRoute,
     key: PressKey,
-) -> Result<(), BridgeError> {
+) -> Result<&'static str, BridgeError> {
     match route {
-        DriverRoute::Client(session) => client::press(bridge, session, canonical, key).await,
+        DriverRoute::Client(session) => client::press(bridge, session, canonical, key)
+            .await
+            .map(|()| "client"),
         DriverRoute::HerdrApp { id, scope } => {
             herdr_app::press(&bridge.config, id, scope.as_deref(), key).await
         }
@@ -92,6 +94,7 @@ mod tests {
             AgentEntry {
                 draft: Draft::new(0),
                 editor_seen: true,
+                box_rev: None,
             },
         );
     }

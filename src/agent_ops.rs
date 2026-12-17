@@ -4,10 +4,12 @@
 //! plugin session are decided under the lock, the lock is released, the
 //! daemon request is awaited, and the result is applied under a fresh lock.
 
+use crate::blog;
 use crate::drafts::BridgeWrite;
 use crate::drivers::{DriverRoute, PressKey};
 use crate::exchange::{self, JobKind};
 use crate::keys::AgentKey;
+use crate::log::Level;
 use crate::now_ms;
 use crate::ops::{agent_arg, agent_entry, name_of};
 use crate::proto::{Adapter, AgentOp, BridgeError, ErrorCode, OpResult};
@@ -109,6 +111,9 @@ pub fn plugin_register(bridge: &Bridge, session: &str, args: &Value) -> OpResult
         _ => return Err(BridgeError::bad_request("ops must be an array")),
     };
 
+    let mut op_names: Vec<&str> = ops.iter().map(|o| o.as_str()).collect();
+    op_names.sort_unstable();
+    let op_names = op_names.join(",");
     let mut st = bridge.lock();
     if !st.sessions.contains_key(session) {
         return Err(BridgeError::unavailable("session closed"));
@@ -124,6 +129,14 @@ pub fn plugin_register(bridge: &Bridge, session: &str, args: &Value) -> OpResult
         }
     };
     st.entry(&canonical, now);
+    blog!(
+        Level::Info,
+        "plugin.register",
+        session = session,
+        name = name_of(&st, session).unwrap_or_default(),
+        agent = &canonical,
+        ops = &op_names
+    );
 
     // Newest wins. A plugin parked under the (now aliased) session key is
     // displaced too, since the registering session takes over the host key.
@@ -208,6 +221,7 @@ pub fn read(bridge: &Arc<Bridge>, session: &str, args: &Value) -> OpFuture {
             .entry(&canonical, now)
             .draft
             .bridge_write(text, BridgeWrite::Replace, now);
+        st.mark_synced(&canonical, now);
         st.mark_dirty();
         if changed {
             let by = name_of(&st, &session);
@@ -270,6 +284,7 @@ pub fn fill(bridge: &Arc<Bridge>, args: &Value) -> OpFuture {
                 .call_client(&plugin, "fill", json!({"agent": canonical, "text": text}))
                 .await?;
             applied(&reply)?;
+            bridge.lock().mark_synced(&canonical, now_ms());
             Ok(json!({}))
         }),
     }
@@ -327,6 +342,7 @@ pub fn submit_or_steer(
         st.entry(&canonical, now)
             .draft
             .bridge_write("", BridgeWrite::Clear, now);
+        st.mark_synced(&canonical, now);
         st.mark_dirty();
         let by = name_of(&st, &session);
         st.emit_draft_changed(&canonical, by.as_deref());

@@ -3,6 +3,7 @@
 
 use crate::proto::{OpResult, Outgoing, Role};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 pub type SessionId = String;
@@ -40,6 +41,11 @@ pub struct Session {
     pub pending: HashMap<String, Pending>,
     next_req: u64,
     pub subs: Subs,
+    /// `jsonl` or `http`, for the log.
+    pub transport: &'static str,
+    /// The `client` query param of an HTTP session, for the log.
+    pub client: Option<String>,
+    pub opened: Instant,
 }
 
 impl Session {
@@ -52,7 +58,16 @@ impl Session {
             pending: HashMap::new(),
             next_req: 0,
             subs: Subs::default(),
+            transport: "jsonl",
+            client: None,
+            opened: Instant::now(),
         }
+    }
+
+    pub fn with_transport(mut self, transport: &'static str, client: Option<String>) -> Self {
+        self.transport = transport;
+        self.client = client;
+        self
     }
 
     /// True once `hello` succeeded.

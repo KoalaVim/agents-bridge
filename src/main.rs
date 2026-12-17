@@ -25,13 +25,14 @@ fn main() -> anyhow::Result<()> {
         Some("editor") => agents_bridge::editor_cmd::run(&args[1..]),
         Some("status") => status()?,
         Some("stop") => stop()?,
+        Some("config") if args.len() == 1 => config()?,
         _ => usage(),
     };
     std::process::exit(code);
 }
 
 fn usage() -> ! {
-    eprintln!("usage: agents-bridge serve [--detach] | status | stop | editor <file>");
+    eprintln!("usage: agents-bridge serve [--detach] | status | stop | config | editor <file>");
     std::process::exit(2);
 }
 
@@ -47,6 +48,15 @@ fn detach_serve() -> anyhow::Result<i32> {
     let config = Config::from_env().context("cannot resolve state dir")?;
     let previous = discovery::read(&config.dir).ok().map(|d| d.pid);
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    // The server's log should name who asked for it, not this short-lived
+    // process: pass our own parent on.
+    if std::env::var_os(agents_bridge::log::LAUNCHER_PID).is_none() {
+        let (ppid, pcmd) = agents_bridge::log::parent();
+        if let Some(p) = ppid {
+            cmd.env(agents_bridge::log::LAUNCHER_PID, p.to_string());
+            cmd.env(agents_bridge::log::LAUNCHER_CMD, pcmd.unwrap_or_default());
+        }
+    }
     cmd.arg("serve")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -110,6 +120,23 @@ fn status() -> anyhow::Result<i32> {
             Ok(1)
         }
     }
+}
+
+/// Print the editor pane settings a server started now would use. Reads the
+/// file only; never starts or contacts the server.
+fn config() -> anyhow::Result<i32> {
+    let config = Config::from_env()?;
+    let l = agents_bridge::config::load_editor_pane(&config.dir);
+    println!("direction {}", l.pane.direction.as_str());
+    println!("size {}", l.pane.size);
+    match &l.source {
+        Some(p) => println!("source {}", p.display()),
+        None => println!("source defaults"),
+    }
+    for w in &l.warnings {
+        eprintln!("agents-bridge: warning: {w}");
+    }
+    Ok(0)
 }
 
 fn stop() -> anyhow::Result<i32> {

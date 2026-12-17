@@ -394,7 +394,8 @@ async fn handle_message(
                 }
             }
             if op == "shutdown" && ok {
-                bridge.request_shutdown();
+                let by = ops::name_of(&bridge.lock(), sid).unwrap_or_default();
+                bridge.request_shutdown(&format!("shutdown op by {by}"));
             }
             resp
         }

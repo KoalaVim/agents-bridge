@@ -1,5 +1,6 @@
 //! `bridge.json` (SPEC.md 4.3): read, write after bind, pid-guarded removal.
 
+use crate::config::EditorPane;
 use crate::paths::write_atomic;
 use crate::proto::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -14,7 +15,7 @@ pub struct ProtocolVersion {
     pub minor: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Discovery {
     pub pid: u32,
     pub port: u16,
@@ -23,6 +24,10 @@ pub struct Discovery {
     pub protocol: ProtocolVersion,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// Prompt editor pane layout in effect (SPEC.md 4.3, 4.7). Absent in
+    /// files from older servers: the defaults.
+    #[serde(default)]
+    pub editor_pane: EditorPane,
 }
 
 pub const FILE: &str = "bridge.json";
@@ -84,6 +89,7 @@ pub fn current(port: u16, token: String) -> Discovery {
             minor: PROTOCOL_MINOR,
         },
         editor: editor_command(),
+        editor_pane: EditorPane::default(),
     }
 }
 
@@ -101,6 +107,17 @@ mod tests {
             editor_command_for(r"C:\Program Files\agents-bridge.exe"),
             r#""C:\Program Files\agents-bridge.exe" editor"#
         );
+    }
+
+    #[test]
+    fn old_file_without_editor_pane_parses_to_defaults() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t.path().join(FILE),
+            br#"{"pid":1,"port":2,"token":"t","version":"0.1.0","protocol":{"major":1,"minor":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(read(t.path()).unwrap().editor_pane, EditorPane::default());
     }
 
     #[test]

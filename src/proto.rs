@@ -133,6 +133,16 @@ pub enum Role {
 }
 
 impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Editor => "editor",
+            Role::Plugin => "plugin",
+            Role::Driver => "driver",
+            Role::Ui => "ui",
+            Role::EditorCall => "editor-call",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Role> {
         serde_json::from_value(Value::String(s.to_owned())).ok()
     }

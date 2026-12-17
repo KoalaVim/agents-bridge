@@ -7,8 +7,10 @@
 //! every timer carries the job's generation so a late timer can never expire
 //! a newer job.
 
+use crate::blog;
 use crate::drafts::{BridgeWrite, Reason};
 use crate::drivers::PressKey;
+use crate::log::{digest, Level};
 use crate::now_ms;
 use crate::ops::agent_entry;
 use crate::proto::{AgentOp, BridgeError, ErrorCode, OpResult, Outgoing, Role};
@@ -17,6 +19,7 @@ use crate::state::{Bridge, State};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::oneshot;
 
 #[derive(Debug)]
@@ -27,11 +30,22 @@ pub enum JobKind {
     Deliver(String),
 }
 
+impl JobKind {
+    fn name(&self) -> &'static str {
+        match self {
+            JobKind::Read { .. } => "read",
+            JobKind::Deliver(_) => "deliver",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Job {
     pub gen: u64,
     pub kind: JobKind,
     pub tx: oneshot::Sender<Result<(), BridgeError>>,
+    /// When the press attempt returned (log only).
+    pub pressed: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -65,7 +79,12 @@ pub fn enqueue(
             .entry(canonical.to_owned())
             .or_default()
             .queue
-            .push_back(Job { gen, kind, tx });
+            .push_back(Job {
+                gen,
+                kind,
+                tx,
+                pressed: None,
+            });
         promote(&mut st, canonical)
     };
     start_all(bridge, start.into_iter().map(|g| (canonical.to_owned(), g)));
@@ -103,13 +122,45 @@ pub fn start_all(bridge: &Arc<Bridge>, starts: impl IntoIterator<Item = (String,
     for (canonical, gen) in starts {
         let bridge = bridge.clone();
         tokio::spawn(async move {
+            let kind = lane_kind(&bridge.lock(), &canonical, gen);
+            blog!(
+                Level::Info,
+                "roundtrip.start",
+                agent = &canonical,
+                gen = gen,
+                kind = kind
+            );
             // A failed press is ignored: the timer below still runs.
             let _ = bridge.press(&canonical, PressKey::Editor).await;
+            if let Some((job, _)) = bridge
+                .lock()
+                .lanes
+                .get_mut(&canonical)
+                .and_then(|l| l.pending.as_mut())
+                .filter(|(j, _)| j.gen == gen)
+            {
+                job.pressed = Some(Instant::now());
+            }
+            blog!(
+                Level::Info,
+                "roundtrip.timer",
+                agent = &canonical,
+                gen = gen,
+                timeout_ms = bridge.config.round_trip.as_millis()
+            );
             tokio::time::sleep(bridge.config.round_trip).await;
             let next = expire(&mut bridge.lock(), &canonical, gen);
             start_all(&bridge, next.map(|g| (canonical.clone(), g)));
         });
     }
+}
+
+fn lane_kind(st: &State, canonical: &str, gen: u64) -> &'static str {
+    st.lanes
+        .get(canonical)
+        .and_then(|l| l.pending.as_ref())
+        .filter(|(j, _)| j.gen == gen)
+        .map_or("?", |(j, _)| j.kind.name())
 }
 
 /// Expire the pending job if it is still `gen` and waiting. Returns the next
@@ -121,6 +172,15 @@ fn expire(st: &mut State, canonical: &str, gen: u64) -> Option<u64> {
         _ => return None,
     }
     let (job, _) = lane.pending.take()?;
+    blog!(
+        Level::Info,
+        "roundtrip.expired",
+        agent = canonical,
+        gen = gen,
+        kind = job.kind.name(),
+        since_press_ms = job.pressed.map_or(0, |p| p.elapsed().as_millis())
+    );
+    st.expired_at.insert(canonical.to_owned(), Instant::now());
     if let JobKind::Deliver(text) = &job.kind {
         let now = now_ms();
         st.entry(canonical, now)
@@ -151,6 +211,16 @@ fn confirm(
         _ => return None,
     }
     let (job, _) = lane.pending.take()?;
+    blog!(
+        Level::Info,
+        "delivered",
+        agent = canonical,
+        gen = job.gen,
+        via = if session.is_some() { "close" } else { "guard" },
+        since_press_ms = job.pressed.map_or(0, |p| p.elapsed().as_millis())
+    );
+    // The box now holds the delivered text: it is at least as new as the draft.
+    st.mark_synced(canonical, now_ms());
     st.emit("delivered", canonical, json!({}));
     let _ = job.tx.send(Ok(()));
     promote(st, canonical)
@@ -194,7 +264,8 @@ pub async fn editor_call(bridge: &Arc<Bridge>, session: &str, args: &Value) -> O
         Some(Value::String(f)) => f.clone(),
         _ => return Err(BridgeError::bad_request("file must be a string")),
     };
-    let (canonical, first, taken) = {
+    let started = Instant::now();
+    let (canonical, first, taken, expired_ago) = {
         let mut st = bridge.lock();
         let (_, canonical) = agent_entry(&mut st, args)?;
         let e = st.entry(&canonical, now_ms());
@@ -228,14 +299,52 @@ pub async fn editor_call(bridge: &Arc<Bridge>, session: &str, args: &Value) -> O
             },
             _ => Taken::Nothing,
         };
-        (canonical, first, taken)
+        let expired_ago = st
+            .expired_at
+            .get(&canonical)
+            .map(|t| t.elapsed().as_millis());
+        (canonical, first, taken, expired_ago)
     };
+    let (case, gen) = match &taken {
+        Taken::Deliver { gen, .. } => ("1-deliver", Some(*gen)),
+        Taken::Read { gen, .. } => ("2-read", Some(*gen)),
+        Taken::Nothing => ("3-nothing-pending", None),
+    };
+    blog!(
+        Level::Info,
+        "editor.call",
+        session = session,
+        agent = &canonical,
+        file = &file,
+        case = case,
+        gen = gen.map_or("-".to_owned(), |g| g.to_string()),
+        first = first,
+        // For case 3: how long ago the agent's last round trip expired.
+        since_expiry_ms = match gen {
+            None => expired_ago.map_or("-".to_owned(), |m| m.to_string()),
+            Some(_) => "-".to_owned(),
+        }
+    );
 
     let result = match taken {
         Taken::Deliver { gen, text } => answer_deliver(bridge, &canonical, gen, text, &file).await,
         Taken::Read { gen, by } => answer_read(bridge, &canonical, gen, by, &file).await,
         Taken::Nothing => answer_open(bridge, &canonical, &file).await,
     };
+    blog!(
+        Level::Info,
+        "editor.answer",
+        session = session,
+        agent = &canonical,
+        answer = match &result {
+            Ok(v) if v.get("write").is_some() => "write",
+            Ok(v) if v.get("read").is_some() => "read",
+            Ok(v) if v.get("opened").is_some() => "opened",
+            Ok(_) => "fallback",
+            Err(_) => "error",
+        },
+        ms = started.elapsed().as_millis()
+    );
     if first {
         bridge.lock().emit_draft_changed(&canonical, None);
     }
@@ -259,6 +368,13 @@ async fn answer_deliver(
             st.mark_dirty();
         }
     }
+    blog!(
+        Level::Info,
+        "deliver.write",
+        agent = canonical,
+        gen = gen,
+        text = digest(&text)
+    );
     let (b, c) = (bridge.clone(), canonical.to_owned());
     tokio::spawn(async move {
         tokio::time::sleep(b.config.confirm_guard).await;
@@ -288,6 +404,7 @@ async fn answer_read(
             }
             Ok(text) => {
                 write_draft(&mut st, canonical, &text, by.as_deref());
+                st.mark_synced(canonical, now_ms());
                 (
                     finish(&mut st, canonical, gen, Ok(())),
                     json!({"read": true}),
@@ -331,27 +448,65 @@ fn open_targets(st: &State, canonical: &str) -> Vec<SessionId> {
 }
 
 async fn answer_open(bridge: &Arc<Bridge>, canonical: &str, file: &str) -> OpResult {
-    let fallback = || Ok(json!({"fallback": true}));
+    let fallback = |why: &str| {
+        blog!(
+            Level::Info,
+            "editor.fallback",
+            agent = canonical,
+            reason = why
+        );
+        Ok(json!({"fallback": true}))
+    };
     {
         let st = bridge.lock();
-        if open_targets(&st, canonical).is_empty() || st.ops(canonical).get(AgentOp::Fill).is_none()
-        {
-            return fallback();
+        if open_targets(&st, canonical).is_empty() {
+            return fallback("no claimant or editor subscriber");
+        }
+        if st.ops(canonical).get(AgentOp::Fill).is_none() {
+            return fallback("no fill path");
         }
     }
     let Ok(text) = tokio::fs::read_to_string(file).await else {
-        return fallback();
+        return fallback("cannot read the file");
     };
     let mut st = bridge.lock();
     let targets = open_targets(&st, canonical);
     if targets.is_empty() {
-        return fallback();
+        return fallback("no claimant or editor subscriber");
     }
-    write_draft(&mut st, canonical, &text, None);
+    // The draft wins when it changed after the box was last synced, is not
+    // blank and differs from the box (SPEC.md 10.3 case 3).
+    let now = now_ms();
+    let e = st.entry(canonical, now);
+    let draft_wins = e.box_rev.unwrap_or(0) < e.draft.rev
+        && !e.draft.text.trim().is_empty()
+        && e.draft.text != text;
+    if draft_wins {
+        e.draft.add_history(&text, Reason::Replaced, now);
+        e.draft.touch(now);
+        st.mark_dirty();
+    } else {
+        write_draft(&mut st, canonical, &text, None);
+        st.mark_synced(canonical, now);
+    }
     let d = &st.agents[canonical].draft;
     let data = json!({"text": d.text, "rev": d.rev});
     for id in targets {
         if let Some(s) = st.sessions.get(&id) {
+            blog!(
+                Level::Info,
+                "editor.open",
+                agent = canonical,
+                claimant = &s.name,
+                session = &id,
+                rev = d.rev,
+                case = if draft_wins {
+                    "3-draft-newer"
+                } else {
+                    "3-box-wins"
+                },
+                text = digest(&d.text)
+            );
             s.send(Outgoing::evt("editor.open", canonical, data.clone()));
         }
     }
@@ -370,7 +525,15 @@ mod tests {
 
     fn job(gen: u64, kind: JobKind) -> (Job, oneshot::Receiver<Result<(), BridgeError>>) {
         let (tx, rx) = oneshot::channel();
-        (Job { gen, kind, tx }, rx)
+        (
+            Job {
+                gen,
+                kind,
+                tx,
+                pressed: None,
+            },
+            rx,
+        )
     }
 
     #[test]

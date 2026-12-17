@@ -48,6 +48,7 @@ pub fn load(dir: &Path, now: u64, prune_age: Duration) -> HashMap<String, AgentE
             AgentEntry {
                 draft,
                 editor_seen: false,
+                box_rev: None,
             },
         );
     }
