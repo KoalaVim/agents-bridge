@@ -66,6 +66,34 @@ async fn presses_the_sequence_through_a_client_driver() {
 }
 
 #[tokio::test]
+async fn backtab_reaches_the_driver_and_a_minor_1_client_is_served() {
+    let s = fast();
+    let mut d = driver(&s, &[AGENT]).await;
+    // A client that says 1.1 (before `backtab`) is served, and may press it.
+    let mut c = s.connect().await;
+    let r = c
+        .ok(
+            "hello",
+            json!({"version":{"major":1,"minor":1},"role":"ui","token":s.token()}),
+        )
+        .await;
+    assert_eq!(r["version"], json!({"major":1,"minor":2}));
+    let id = c
+        .send_req(
+            "agent.keys",
+            json!({"agent": AGENT, "keys": [{"key": "backtab"}, {"key": "tab"}]}),
+        )
+        .await;
+    let req = d.next_request("driver.keys").await;
+    assert_eq!(
+        req["args"]["keys"],
+        json!([{"key": "backtab"}, {"key": "tab"}])
+    );
+    d.reply(&req, json!({})).await;
+    assert_eq!(result(&c.res(id).await), &json!({}));
+}
+
+#[tokio::test]
 async fn refusals_press_nothing() {
     let s = fast();
     let mut d = driver(&s, &[AGENT]).await;
@@ -79,6 +107,7 @@ async fn refusals_press_nothing() {
         json!({"agent": AGENT, "keys": [{}]}),
         json!({"agent": AGENT, "keys": [{"key": "1", "text": "a"}]}),
         json!({"agent": AGENT, "keys": [{"key": "ctrl+c"}]}),
+        json!({"agent": AGENT, "keys": [{"key": "shift+tab"}]}),
         json!({"agent": AGENT, "keys": [{"text": ""}]}),
         json!({"agent": AGENT, "keys": [{"text": long}]}),
         json!({"agent": AGENT, "keys": [{"text": "a\nb"}]}),

@@ -35,7 +35,7 @@ async fn leading_whitespace_then_json_works() {
         .await
         .unwrap();
     let r = c.res(1).await;
-    assert_eq!(result(&r)["version"], json!({"major":1,"minor":1}));
+    assert_eq!(result(&r)["version"], json!({"major":1,"minor":2}));
 }
 
 #[tokio::test]
@@ -125,13 +125,13 @@ async fn unknown_role_is_bad_request_then_second_hello_succeeds() {
     c.hello(s.token(), "editor", "x").await;
 }
 
-/// The bridge speaks 1.1 on JSON lines, and in `bridge.json`; any minor of the
+/// The bridge speaks 1.2 on JSON lines, and in `bridge.json`; any minor of the
 /// same major is accepted (SPEC.md 8.3).
 #[tokio::test]
-async fn hello_reports_1_1_and_accepts_any_minor() {
+async fn hello_reports_1_2_and_accepts_any_minor() {
     let s = Server::start();
-    assert_eq!(s.disc.raw["protocol"], json!({"major":1,"minor":1}));
-    for minor in [0, 1, 7] {
+    assert_eq!(s.disc.raw["protocol"], json!({"major":1,"minor":2}));
+    for minor in [0, 1, 2, 7] {
         let mut c = s.connect().await;
         let r = c
             .ok(
@@ -139,7 +139,7 @@ async fn hello_reports_1_1_and_accepts_any_minor() {
                 json!({"version":{"major":1,"minor":minor},"role":"ui","token":s.token()}),
             )
             .await;
-        assert_eq!(r["version"], json!({"major":1,"minor":1}), "client {minor}");
+        assert_eq!(r["version"], json!({"major":1,"minor":2}), "client {minor}");
     }
 }
 
@@ -153,8 +153,8 @@ async fn hello_result_and_default_name() {
             json!({"version":{"major":1,"minor":0},"role":"driver","token":s.token()}),
         )
         .await;
-    // The client said 1.0; the bridge reports its own 1.1 and serves it.
-    assert_eq!(r["version"], json!({"major":1,"minor":1}));
+    // The client said 1.0; the bridge reports its own 1.2 and serves it.
+    assert_eq!(r["version"], json!({"major":1,"minor":2}));
     assert!(r["session"].as_str().unwrap().starts_with('s'));
     // A repeated hello re-runs.
     c.hello(s.token(), "ui", "again").await;

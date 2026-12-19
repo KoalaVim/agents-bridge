@@ -351,7 +351,8 @@ version; `agent.keys` exists from `{major: 1, minor: 1}`.
 ```
 
 - Each item is `{key}` or `{text}`. A `key` is `up`, `down`, `left`, `right`,
-  `enter`, `tab`, `escape`, `space`, `backspace` or a digit `0`-`9`. A `text`
+  `enter`, `tab`, `backtab` (Shift+Tab; protocol 1.2), `escape`, `space`,
+  `backspace` or a digit `0`-`9`. A `text`
   is typed literally (no Enter: send `{key:"enter"}` as its own item), up to
   1000 characters, with no control characters. At most 64 items.
 - `gap_ms` (0-1000, default 50) is the pause between items.

@@ -44,12 +44,12 @@ fn fast(stream_ms: &'static str, linger_ms: &'static str) -> Server {
     ])
 }
 
-/// A 1.0 client's `hello` over HTTP is served, and answered with 1.1.
+/// A 1.0 client's `hello` over HTTP is served, and answered with 1.2.
 #[tokio::test]
-async fn http_hello_reports_1_1() {
+async fn http_hello_reports_1_2() {
     let s = Server::start();
     let r = hello(&s, "c1", "ui").await;
-    assert_eq!(r["result"]["version"], json!({"major":1,"minor":1}), "{r}");
+    assert_eq!(r["result"]["version"], json!({"major":1,"minor":2}), "{r}");
 }
 
 // ---- 2.1 stream before hello ----

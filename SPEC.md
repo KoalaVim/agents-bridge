@@ -125,7 +125,7 @@ logged, at any level.
 
 ```json
 { "pid": 1234, "port": 51234, "token": "<43 chars base64url>",
-  "version": "0.1.0", "protocol": { "major": 1, "minor": 1 },
+  "version": "0.1.0", "protocol": { "major": 1, "minor": 2 },
   "editor": "/abs/path/to/agents-bridge editor",
   "editor_pane": { "direction": "right", "size": 0.5 } }
 ```
@@ -455,9 +455,10 @@ The checks, in this order:
 Any other op before a successful `hello` fails with `bad_request`.
 
 The result is `{ "version": {major, minor}, "session": "<session id>" }`,
-with the bridge's own version: **1.1**. A client reads the minor to learn
-which optional ops exist: `agent.keys` (8.5, 9.6) is there from 1.1. A client
-that says 1.0 is served exactly as before. A session
+with the bridge's own version: **1.2**. A client reads the minor to learn
+which optional ops and keys exist: `agent.keys` (8.5, 9.6) is there from 1.1,
+and its `backtab` key from 1.2. A client that says 1.0 or 1.1 is served
+exactly as before. A session
 id is `s<pid>-<n>` (the server's process id and a per-run counter), so
 ids are unique across server restarts.
 
@@ -663,8 +664,9 @@ dialogs: it presses what it is told.
 
 **Items.** Each item of `keys` is exactly one of:
 
-- `{key}`, one of `up`, `down`, `left`, `right`, `enter`, `tab`, `escape`,
-  `space`, `backspace`, `0` to `9`;
+- `{key}`, one of `up`, `down`, `left`, `right`, `enter`, `tab`, `backtab`
+  (Shift+Tab, `ESC [ Z`; since protocol 1.2), `escape`, `space`, `backspace`,
+  `0` to `9`;
 - `{text}`, literal text typed as the person would. It has no Enter: send
   `{key: "enter"}` as its own item.
 
@@ -896,6 +898,7 @@ apart, and each item takes steps 1 to 4 on its own:
 | Key | `<k>` for `send_key` | `<k>` for `hc keys` |
 |---|---|---|
 | `up`, `down`, `left`, `right`, `enter`, `tab`, `space`, `backspace` | the same | the same |
+| `backtab` | `shift-tab` | `shift+tab` |
 | `escape` | `escape` | `esc` |
 | `0` to `9` | the digit | the digit |
 

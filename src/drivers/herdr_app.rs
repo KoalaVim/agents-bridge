@@ -179,10 +179,19 @@ pub async fn press_keys(
     .await
 }
 
+/// The name `terminal.send_key` knows for `key` (keys.json syntax).
+fn send_key_name(key: NamedKey) -> &'static str {
+    match key {
+        NamedKey::Backtab => "shift-tab",
+        k => k.as_str(),
+    }
+}
+
 /// The name `hc keys` knows for `key`.
 fn hc_name(key: NamedKey) -> &'static str {
     match key {
         NamedKey::Escape => "esc",
+        NamedKey::Backtab => "shift+tab",
         k => k.as_str(),
     }
 }
@@ -231,7 +240,7 @@ async fn press_item(
         let (op, json) = match item {
             KeyItem::Key(k) => (
                 "terminal.send_key",
-                serde_json::json!({"terminal": id, "keys": k.as_str()}),
+                serde_json::json!({"terminal": id, "keys": send_key_name(*k)}),
             ),
             KeyItem::Text(t) => (
                 "terminal.send_text",
@@ -641,6 +650,39 @@ mod tests {
                     "{name}: {line}"
                 );
             }
+        }
+
+        #[tokio::test]
+        async fn backtab_is_shift_tab_for_herdr_app_and_for_hc() {
+            let _g = STUBS.lock().await;
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let h = stub(d.path(), "herdr-app", &log, "exit 0");
+            let c = stub(d.path(), "hc", &log, "exit 0");
+            let items = [key(NamedKey::Backtab)];
+            press_items(Some(&h), None, "t1", Some("/s"), &items, Duration::ZERO, T)
+                .await
+                .unwrap();
+            assert_eq!(
+                lines(&log),
+                vec![format!(
+                    "{} do terminal.send_key {{\"keys\":\"shift-tab\",\"terminal\":\"t1\"}} HC_TERMINAL_SOCKET=/s",
+                    h.display()
+                )]
+            );
+            let log2 = d.path().join("log2");
+            let c2 = stub(d.path(), "hc2", &log2, "exit 0");
+            press_items(None, Some(&c2), "t1", None, &items, Duration::ZERO, T)
+                .await
+                .unwrap();
+            assert_eq!(
+                lines(&log2),
+                vec![format!(
+                    "{} keys t1 shift+tab HC_TERMINAL_SOCKET=",
+                    c2.display()
+                )]
+            );
+            let _ = c;
         }
 
         #[tokio::test]

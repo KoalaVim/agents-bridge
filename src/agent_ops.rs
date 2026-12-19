@@ -397,6 +397,8 @@ pub enum NamedKey {
     Right,
     Enter,
     Tab,
+    /// Shift+Tab, `ESC [ Z` (since protocol 1.2).
+    Backtab,
     Escape,
     Space,
     Backspace,
@@ -415,6 +417,7 @@ impl NamedKey {
             NamedKey::Right => "right",
             NamedKey::Enter => "enter",
             NamedKey::Tab => "tab",
+            NamedKey::Backtab => "backtab",
             NamedKey::Escape => "escape",
             NamedKey::Space => "space",
             NamedKey::Backspace => "backspace",
@@ -430,6 +433,7 @@ impl NamedKey {
             "right" => NamedKey::Right,
             "enter" => NamedKey::Enter,
             "tab" => NamedKey::Tab,
+            "backtab" => NamedKey::Backtab,
             "escape" => NamedKey::Escape,
             "space" => NamedKey::Space,
             "backspace" => NamedKey::Backspace,
@@ -536,6 +540,7 @@ mod tests {
             "right",
             "enter",
             "tab",
+            "backtab",
             "escape",
             "space",
             "backspace",
@@ -557,7 +562,8 @@ mod tests {
         for (item, name) in items.iter().zip(names) {
             assert_eq!(item.to_json(), json!({"key": name}));
         }
-        assert_eq!(items[9], KeyItem::Key(NamedKey::Digit(0)));
+        assert_eq!(items[10], KeyItem::Key(NamedKey::Digit(0)));
+        assert_eq!(items[6], KeyItem::Key(NamedKey::Backtab));
         let (items, gap) =
             parse_keys(&json!({"keys": [{"text": "héllo wörld"}], "gap_ms": 0})).unwrap();
         assert_eq!(items, vec![KeyItem::Text("héllo wörld".into())]);
@@ -604,6 +610,9 @@ mod tests {
             json!("ctrl+c"),
             json!("Enter"),
             json!("esc"),
+            json!("shift+tab"),
+            json!("shift-tab"),
+            json!("Backtab"),
             json!("10"),
             json!("a"),
             json!("f1"),

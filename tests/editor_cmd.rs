@@ -362,7 +362,7 @@ fn hello_and_call_have_expected_shape() {
     assert_eq!(reqs[0]["args"]["role"], "editor-call");
     assert_eq!(reqs[0]["args"]["name"], "agents-bridge-editor");
     assert_eq!(reqs[0]["args"]["token"], "TOK");
-    assert_eq!(reqs[0]["args"]["version"], json!({"major":1,"minor":1}));
+    assert_eq!(reqs[0]["args"]["version"], json!({"major":1,"minor":2}));
     assert_eq!(reqs[1]["id"], 2);
 }
 
